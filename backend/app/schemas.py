@@ -150,10 +150,14 @@ class DraftRequest(BaseModel):
 
     job_id: str | None = None
     mode: AIMode = "generative_fill"
-    prompt: str = Field(min_length=1)
+    prompt: str = Field(default="")
     doc_w: int = Field(gt=0)
     doc_h: int = Field(gt=0)
     bbox: BBox | None = None
+    selection_bbox: BBox | None = Field(
+        default=None,
+        validation_alias=AliasChoices("selection_bbox", "selectionBounds"),
+    )
     local_crop_path: str | None = None
     local_mask_path: str | None = None
     global_overview_path: str | None = None
@@ -188,6 +192,8 @@ class DraftRequest(BaseModel):
 
     @model_validator(mode="after")
     def _derive_seeds_from_base(self) -> "DraftRequest":
+        if self.mode == "text_to_image" and not self.prompt.strip():
+            raise ValueError("prompt is required for text_to_image mode")
         if self.seeds is None and self.seed is not None and self.seed >= 0:
             self.seeds = [self.seed + i for i in range(self.num_candidates)]
         return self

@@ -535,6 +535,32 @@ def composite_zero_bleed(
     return out
 
 
+_REMOVE_COMMANDS = frozenset(
+    {
+        "remove",
+        "delete",
+        "erase",
+        "clean",
+        "clear",
+        "remove object",
+        "erase object",
+        "delete object",
+        "xoa",
+        "xóa",
+        "xoa vat the",
+        "xóa vật thể",
+        "xoa bo",
+        "xóa bỏ",
+    }
+)
+
+
+def is_remove_intent(prompt: str) -> bool:
+    """Return True when the prompt is empty or asks purely to remove/erase the masked object."""
+    normalized = " ".join(prompt.strip().lower().strip(".,!?;:").split())
+    return (not normalized) or (normalized in _REMOVE_COMMANDS)
+
+
 def prepare_inpaint_mask_and_init(
     local_crop_path: Path | str,
     local_mask_path: Path | str,
@@ -542,11 +568,15 @@ def prepare_inpaint_mask_and_init(
     target_h: int,
     out_dir: Path | str,
     prefix: str = "render",
-) -> tuple[Path, Path]:
-    """Prepare size-matched RGBA init image and 8-bit grayscale (`L`) mask for `sd-cli`.
+) -> tuple[Path, Path, Path]:
+    """Prepare size-matched RGBA init, 8-bit `L` mask, and gray-hole reference image.
 
-    Preserves arbitrary mask shapes including concave polygons, interior holes,
-    disjoint islands, and soft feathered alpha edges (`255` = regenerate, `0` = keep).
+    Returns `(init_path, mask_path, masked_ref_path)`:
+    - `init_path`: exact-fit 32-bit RGBA crop for latent RePaint (`-i`).
+    - `mask_path`: exact-fit 8-bit grayscale mask (`255` = edit, `0` = keep) (`--mask`).
+    - `masked_ref_path`: exact-fit 32-bit RGBA crop with the masked region smoothly
+      replaced by solid neutral gray `(128, 128, 128, 255)` for `-r <image1>` so
+      Qwen-Image-2.1 cannot self-attention copy the original unwanted object.
     """
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -558,7 +588,27 @@ def prepare_inpaint_mask_and_init(
     mask_l = load_mask(local_mask_path, target_size=(target_w, target_h))
     mask_path = out / f"{prefix}_mask_l.png"
     Image.fromarray(mask_l, mode="L").save(mask_path, format="PNG")
-    return init_path, mask_path
+
+    blend_2d = mask_l.astype(np.float32) / 255.0
+    blend = blend_2d[:, :, None]
+    gray_rgb = np.full((target_h, target_w, 3), 128.0, dtype=np.float32)
+    orig_rgb = init_rgba[:, :, :3].astype(np.float32)
+    orig_alpha = init_rgba[:, :, 3].astype(np.float32)
+
+    masked_ref_rgba = init_rgba.copy()
+    masked_ref_rgba[:, :, :3] = np.clip(
+        np.round(orig_rgb * (1.0 - blend) + gray_rgb * blend), 0, 255
+    ).astype(np.uint8)
+    masked_ref_rgba[:, :, 3] = np.clip(
+        np.round(orig_alpha * (1.0 - blend_2d) + 255.0 * blend_2d), 0, 255
+    ).astype(np.uint8)
+    # Guarantee completely unchanged pixels outside mask_l == 0.
+    untouched = mask_l == 0
+    masked_ref_rgba[untouched] = init_rgba[untouched]
+
+    masked_ref_path = out / f"{prefix}_ref_masked.png"
+    save_rgba(masked_ref_rgba, masked_ref_path)
+    return init_path, mask_path, masked_ref_path
 
 
 def wrap_prompt_with_context(
@@ -569,34 +619,82 @@ def wrap_prompt_with_context(
     rgba_suffix: str = "",
     mode: str = "generative_fill",
     has_mask_ref: bool = False,
+    has_masked_hole_ref: bool = False,
+    has_overview_ref: bool = False,
+    extra_ref_count: int = 0,
 ) -> str:
-    """Build the model prompt with Dual-View spatial hints, mask guidance, and RGBA directive."""
+    """Build the model prompt with explicit `<image1>`/`<image2>` roles and RGBA directive."""
     base = prompt.strip()
+    use_hole_ref = bool(has_masked_hole_ref or has_mask_ref)
     parts: list[str] = []
 
-    if mode == "generative_fill" and spatial_hint:
-        parts.append(
-            f"Edit only the masked region located in the {spatial_hint} of the full canvas; "
-            "match global lighting, perspective, and palette."
-        )
-    elif mode == "generative_expand" and spatial_hint:
-        parts.append(
-            f"Seamlessly extend the canvas beyond the existing image around {spatial_hint}; "
-            "preserve coherent geometry and lighting."
-        )
-    elif mode == "multi_reference" and spatial_hint:
-        parts.append(f"Use the reference images coherently around the {spatial_hint}.")
-    elif spatial_hint and mode != "text_to_image":
-        parts.append(f"Target region: {spatial_hint}.")
+    if use_hole_ref:
+        if mode == "generative_expand":
+            if not base or is_remove_intent(base):
+                parts.append(
+                    "Edit <image1> only: seamlessly extend the scene into the solid gray masked "
+                    "region, continuing the natural background, geometry, lighting, and perspective. "
+                    "Keep everything outside the gray region unchanged."
+                )
+            else:
+                parts.append(
+                    f"Edit <image1> only: seamlessly extend the scene into the solid gray masked "
+                    f"region with {base}. Match existing lighting, geometry, and perspective; "
+                    "keep everything outside the gray region unchanged."
+                )
+        elif not base or is_remove_intent(base):
+            parts.append(
+                "Edit <image1> only: fill the solid gray masked region cleanly with the natural "
+                "continuation of the surrounding background, matching the lighting, perspective, "
+                "colors, textures, and depth of field. Remove any unwanted objects completely "
+                "and keep everything outside the gray region unchanged."
+            )
+        else:
+            parts.append(
+                f"Edit <image1> only: inside the solid gray masked region, {base}. Blend "
+                "seamlessly with the surrounding lighting, perspective, colors, and depth of "
+                "field; keep everything outside the gray region unchanged."
+            )
 
-    if has_mask_ref:
-        parts.append(
-            "The grayscale mask reference marks the exact arbitrary shape in WHITE to regenerate "
-            "and BLACK regions to keep completely untouched; fit all generated content naturally "
-            "inside the white masked shape."
-        )
+        if has_overview_ref:
+            hint_clause = f" (target region is {spatial_hint})" if spatial_hint else ""
+            parts.append(
+                "Use <image2> strictly to understand overall scene lighting, palette, and "
+                f"environment context{hint_clause}; do not copy unrelated people or foreground "
+                "subjects from <image2>."
+            )
 
-    parts.append(base)
+        if extra_ref_count > 0:
+            first_idx = 3 if has_overview_ref else 2
+            if extra_ref_count == 1:
+                parts.append(
+                    f"Incorporate visual details from <image{first_idx}> naturally inside the "
+                    "edited region."
+                )
+            else:
+                last_idx = first_idx + extra_ref_count - 1
+                parts.append(
+                    f"Incorporate visual details from <image{first_idx}> through "
+                    f"<image{last_idx}> naturally inside the edited region."
+                )
+    else:
+        if mode == "generative_fill" and spatial_hint:
+            parts.append(
+                f"Edit only the masked region located in the {spatial_hint} of the full canvas; "
+                "match global lighting, perspective, and palette."
+            )
+        elif mode == "generative_expand" and spatial_hint:
+            parts.append(
+                f"Seamlessly extend the canvas beyond the existing image around {spatial_hint}; "
+                "preserve coherent geometry and lighting."
+            )
+        elif mode == "multi_reference" and spatial_hint:
+            parts.append(f"Use the reference images coherently around the {spatial_hint}.")
+        elif spatial_hint and mode != "text_to_image":
+            parts.append(f"Target region: {spatial_hint}.")
+        if base:
+            parts.append(base)
+
     wrapped = " ".join(p for p in parts if p).strip()
 
     if preserve_rgba:
