@@ -1,0 +1,299 @@
+"""Unit tests verifying Dual-View RGBA handling and 5-layer zero-bleed guarantees."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from backend.app.image_pipeline import (
+    alpha_safe_upscale,
+    calibrate_delta_lab,
+    composite_zero_bleed,
+    compute_inward_feather_mask,
+    compute_spatial_hint,
+    dilate_rgb_into_transparent,
+    exact_fit_rgba,
+    has_transparency,
+    match_luminance_grain,
+    normalize_bbox,
+    prepare_global_overview,
+    wrap_prompt_with_context,
+)
+
+
+def _make_irregular_mask(height: int, width: int, seed: int) -> np.ndarray:
+    """Create a synthetic irregular selection mask with strictly zeroed border margin."""
+    rng = np.random.default_rng(seed)
+    mask = np.zeros((height, width), dtype=np.uint8)
+    for _ in range(4):
+        cx = int(rng.integers(width // 4, (3 * width) // 4))
+        cy = int(rng.integers(height // 4, (3 * height) // 4))
+        ax = int(rng.integers(max(8, width // 10), max(12, width // 4)))
+        ay = int(rng.integers(max(8, height // 10), max(12, height // 4)))
+        angle = float(rng.uniform(0, 180))
+        cv2.ellipse(mask, (cx, cy), (ax, ay), angle, 0, 360, 255, thickness=-1)
+    # Keep a guaranteed exterior margin.
+    mask[:6, :] = 0
+    mask[-6:, :] = 0
+    mask[:, :6] = 0
+    mask[:, -6:] = 0
+    return mask
+
+
+def test_zero_exterior_bleed_across_random_masks() -> None:
+    """Prove mathematically that 0 pixels bleed outside `mask_alpha == 0`."""
+    h, w = 160, 192
+    for seed in range(5):
+        rng = np.random.default_rng(100 + seed)
+        orig = rng.integers(20, 230, size=(h, w, 4), dtype=np.uint8)
+        orig[:, :, 3] = 255
+        gen = rng.integers(0, 255, size=(h, w, 4), dtype=np.uint8)
+        gen[:, :, 3] = rng.integers(50, 255, size=(h, w), dtype=np.uint8)
+        mask = _make_irregular_mask(h, w, seed=seed)
+
+        for feather_px in (0, 2, 6, 12):
+            inward = compute_inward_feather_mask(mask, feather_px=feather_px)
+            assert np.all(inward[mask == 0] == 0.0)
+            assert float(inward.min()) >= 0.0
+            assert float(inward.max()) <= 1.0
+
+            composited = composite_zero_bleed(
+                original_rgba=orig,
+                generated_rgba=gen,
+                mask_alpha=mask,
+                crop_w=w,
+                crop_h=h,
+                feather_px=feather_px,
+                edge_blend=True,
+                grain_match=True,
+                seed=seed,
+            )
+            assert composited.shape == (h, w, 4)
+            assert composited.dtype == np.uint8
+            outside = mask == 0
+            assert int(np.count_nonzero(composited[outside, 3])) == 0
+            assert int(np.count_nonzero(composited[outside, :3])) == 0
+
+
+def test_rgba_transparency_preserved_end_to_end() -> None:
+    """Ensure transparent and semi-transparent pixels survive overview, fit, and composite."""
+    h, w = 128, 128
+    orig = np.zeros((h, w, 4), dtype=np.uint8)
+    orig[:, :, :3] = [100, 150, 200]
+    orig[20:108, 20:108, 3] = 255
+    orig[20:108, 20:30, 3] = 128
+
+    assert has_transparency(orig) is True
+    opaque = orig.copy()
+    opaque[:, :, 3] = 255
+    assert has_transparency(opaque) is False
+
+    overview = prepare_global_overview(orig, max_dim=64)
+    assert max(overview.shape[:2]) == 64
+    assert overview.shape[2] == 4
+    assert has_transparency(overview) is True
+
+    gen = np.zeros((h, w, 4), dtype=np.uint8)
+    gen[32:96, 32:96, :3] = [220, 80, 60]
+    gen[32:96, 32:96, 3] = 200  # semi-transparent generated asset
+    gen[48:80, 48:80, 3] = 255
+
+    mask = np.zeros((h, w), dtype=np.uint8)
+    mask[16:112, 16:112] = 255
+
+    out = composite_zero_bleed(
+        original_rgba=orig,
+        generated_rgba=gen,
+        mask_alpha=mask,
+        feather_px=4,
+        edge_blend=False,
+        lock_original_alpha=False,
+    )
+    assert out[5, 5, 3] == 0  # transparent background preserved
+    assert 0 < out[40, 40, 3] <= 200  # semi-transparent AI pixel preserved
+    assert out[64, 64, 3] == 255  # opaque interior preserved
+
+    locked = composite_zero_bleed(
+        original_rgba=orig,
+        generated_rgba=gen,
+        mask_alpha=mask,
+        feather_px=0,
+        edge_blend=False,
+        lock_original_alpha=True,
+    )
+    assert locked[18, 18, 3] == 0  # outside original alpha becomes 0
+    assert locked[64, 64, 3] == 255
+
+
+def test_dilate_rgb_and_alpha_safe_upscale_prevent_dark_halos(tmp_path: Path) -> None:
+    """Confirm edge-color dilation fills transparent neighbors with subject RGB, not black."""
+    src = np.zeros((64, 64, 4), dtype=np.uint8)
+    src[16:48, 16:48, :3] = [240, 200, 60]  # bright warm subject
+    src[16:48, 16:48, 3] = 255
+    # Transparent background has pure black RGB before dilation.
+    assert np.all(src[15, 32, :3] == 0)
+
+    dilated = dilate_rgb_into_transparent(src, iterations=6)
+    # Immediate transparent ring should inherit warm RGB without changing alpha.
+    assert dilated[15, 32, 3] == 0
+    assert dilated[15, 32, 0] >= 230
+    assert dilated[15, 32, 1] >= 190
+    assert dilated[15, 32, 2] <= 70
+    # Deeper dilated band (up to 6 px out) is also populated.
+    assert dilated[11, 32, 0] >= 230
+
+    def fake_2x_upscaler(in_path: Path, out_path: Path) -> Path:
+        with Image.open(in_path) as im:
+            up = im.resize((im.width * 2, im.height * 2), resample=Image.Resampling.BILINEAR)
+            up.save(out_path, format="PNG")
+        return out_path
+
+    upscaled = alpha_safe_upscale(
+        img_rgba=src,
+        target_w=125,
+        target_h=123,
+        upscale_rgb_fn=fake_2x_upscaler,
+        temp_dir=tmp_path / "up",
+        dilation_iterations=6,
+    )
+    assert upscaled.shape == (123, 125, 4)
+    assert upscaled.dtype == np.uint8
+    assert has_transparency(upscaled) is True
+    # Check visible border pixel near top edge of subject has no dark black halo.
+    alpha = upscaled[:, :, 3]
+    row_indices = np.where(alpha[:, 62] > 128)[0]
+    top_edge_y = int(row_indices[0])
+    edge_rgb = upscaled[top_edge_y, 62, :3].astype(np.float32)
+    assert edge_rgb[0] > 210.0
+    assert edge_rgb[1] > 170.0
+
+
+def test_delta_lab_reduces_synthetic_color_and_luminance_drift() -> None:
+    """Verify Delta-LAB calibration measurably reduces exterior-ring drift while ignoring alpha=0."""
+    h, w = 128, 128
+    orig = np.zeros((h, w, 4), dtype=np.uint8)
+    orig[:, :, :3] = [130, 125, 115]
+    orig[:, :, 3] = 255
+    # Add a transparent corner with extreme bogus RGB to confirm opaque-only sampling.
+    orig[:32, :32, :3] = [255, 0, 255]
+    orig[:32, :32, 3] = 0
+
+    mask = np.zeros((h, w), dtype=np.uint8)
+    mask[40:88, 40:88] = 255
+
+    # Simulate warm/bright AI drift on generated output.
+    gen = orig.copy()
+    gen[:, :, 0] = np.clip(gen[:, :, 0].astype(np.int16) + 32, 0, 255).astype(np.uint8)
+    gen[:, :, 1] = np.clip(gen[:, :, 1].astype(np.int16) + 18, 0, 255).astype(np.uint8)
+    gen[:, :, 2] = np.clip(gen[:, :, 2].astype(np.int16) - 24, 0, 255).astype(np.uint8)
+    # Keep transparent corner transparent with sentinel RGB to ensure untouched.
+    gen[:32, :32, :3] = [10, 20, 30]
+    gen[:32, :32, 3] = 0
+
+    orig_lab = cv2.cvtColor(orig[:, :, :3], cv2.COLOR_RGB2LAB).astype(np.float32)
+    before_lab = cv2.cvtColor(gen[:, :, :3], cv2.COLOR_RGB2LAB).astype(np.float32)
+    corrected = calibrate_delta_lab(orig, gen, mask, ring_px=12, strength=1.0)
+    after_lab = cv2.cvtColor(corrected[:, :, :3], cv2.COLOR_RGB2LAB).astype(np.float32)
+
+    interior = mask == 255
+    err_before = float(np.mean(np.abs(before_lab[interior] - orig_lab[interior])))
+    err_after = float(np.mean(np.abs(after_lab[interior] - orig_lab[interior])))
+
+    assert err_after < err_before * 0.25
+    # Transparent sentinel pixels must stay untouched.
+    assert np.array_equal(corrected[:32, :32, :3], gen[:32, :32, :3])
+    assert np.all(corrected[:32, :32, 3] == 0)
+
+
+def test_spatial_hints_across_quadrants() -> None:
+    """Ensure spatial hints describe corners, edges, and center accurately."""
+    doc_w, doc_h = 1000, 1000
+    assert "upper-left" in compute_spatial_hint([50, 50, 200, 200], doc_w, doc_h)
+    assert "upper-right" in compute_spatial_hint([780, 40, 950, 220], doc_w, doc_h)
+    assert "lower-left" in compute_spatial_hint([100, 700, 350, 900], doc_w, doc_h)
+    assert "lower-right" in compute_spatial_hint([700, 720, 960, 940], doc_w, doc_h)
+    assert compute_spatial_hint([400, 400, 600, 600], doc_w, doc_h).startswith("center ")
+    hint = compute_spatial_hint([150, 600, 420, 880], doc_w, doc_h)
+    assert "[x: 15%-42%, y: 60%-88%]" in hint
+
+    wrapped = wrap_prompt_with_context(
+        prompt="a ceramic vase",
+        spatial_hint=hint,
+        preserve_rgba=True,
+        rgba_prefix="This is an RGBA image with transparency.",
+        rgba_suffix="The image has alpha channel and the background is transparent.",
+        mode="generative_fill",
+    )
+    assert wrapped.startswith("This is an RGBA image with transparency.")
+    assert wrapped.endswith("The image has alpha channel and the background is transparent.")
+    assert hint in wrapped
+    assert "a ceramic vase" in wrapped
+
+
+def test_grain_matching_adds_bounded_noise_and_respects_alpha() -> None:
+    """Grain matching adds subtle noise on visible pixels without altering alpha=0 regions."""
+    rng = np.random.default_rng(7)
+    h, w = 128, 128
+    orig = np.full((h, w, 4), [128, 128, 128, 255], dtype=np.uint8)
+    noise = rng.normal(0.0, 5.0, size=(h, w))
+    orig[:, :, 0] = np.clip(orig[:, :, 0] + noise, 0, 255).astype(np.uint8)
+    orig[:, :, 1] = np.clip(orig[:, :, 1] + noise, 0, 255).astype(np.uint8)
+    orig[:, :, 2] = np.clip(orig[:, :, 2] + noise, 0, 255).astype(np.uint8)
+
+    gen = np.full((h, w, 4), [128, 128, 128, 255], dtype=np.uint8)
+    gen[:20, :20, :3] = [40, 80, 120]
+    gen[:20, :20, 3] = 0
+
+    mask = np.zeros((h, w), dtype=np.uint8)
+    mask[40:96, 40:96] = 255
+
+    matched = match_luminance_grain(orig, gen, mask, ring_px=12, strength=0.6, seed=42)
+    interior_std = float(np.std(matched[45:90, 45:90, 0].astype(np.float32)))
+    assert 0.5 < interior_std < 10.0
+    assert np.array_equal(matched[:20, :20, :3], gen[:20, :20, :3])
+    assert np.all(matched[:20, :20, 3] == 0)
+
+
+def test_exact_pixel_dimensions_and_integer_anchor() -> None:
+    """Verify exact odd-dimension fit and strict integer bbox normalization."""
+    bbox = normalize_bbox([10, 25, 317, 214])
+    assert bbox == (10, 25, 317, 214)
+    assert all(isinstance(v, int) for v in bbox)
+    crop_w = bbox[2] - bbox[0]
+    crop_h = bbox[3] - bbox[1]
+
+    rng = np.random.default_rng(99)
+    orig = rng.integers(0, 255, size=(crop_h, crop_w, 4), dtype=np.uint8)
+    orig[:, :, 3] = 255
+    # Model output is snapped to multiples of 32 (different size from crop).
+    gen = rng.integers(0, 255, size=(256, 320, 4), dtype=np.uint8)
+    gen[:, :, 3] = 255
+    mask = np.zeros((crop_h, crop_w), dtype=np.uint8)
+    mask[10:crop_h - 10, 10:crop_w - 10] = 255
+
+    fitted = exact_fit_rgba(gen, crop_w, crop_h)
+    assert fitted.shape == (crop_h, crop_w, 4)
+
+    out = composite_zero_bleed(orig, gen, mask, crop_w=crop_w, crop_h=crop_h, feather_px=3)
+    assert out.shape == (crop_h, crop_w, 4)
+    assert np.all(out[0, :, 3] == 0)
+    assert np.all(out[:, 0, 3] == 0)
+
+
+def test_global_overview_has_no_red_annotation_box() -> None:
+    """Ensure `prepare_global_overview` never paints red guide boxes onto the canvas."""
+    clean = np.full((512, 768, 4), [80, 120, 160, 255], dtype=np.uint8)
+    overview = prepare_global_overview(clean, max_dim=512)
+    assert overview.shape == (341, 512, 4)
+    # Channel statistics should match original neutral cool blue tone (R < G < B).
+    mean_rgb = overview[:, :, :3].mean(axis=(0, 1))
+    assert mean_rgb[0] < mean_rgb[1] < mean_rgb[2]
+    assert np.all(overview[:, :, 0] < 100)

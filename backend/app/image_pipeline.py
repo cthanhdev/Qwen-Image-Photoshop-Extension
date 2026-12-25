@@ -1,0 +1,576 @@
+"""Dual-View context prep, 5-layer zero-bleed compositing, and 32-bit RGBA pipeline."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+from PIL import Image
+
+ImageInput = Path | str | np.ndarray | Image.Image
+
+
+def load_rgba(source: ImageInput) -> np.ndarray:
+    """Load an image source as a contiguous uint8 RGBA array `(H, W, 4)`."""
+    if isinstance(source, np.ndarray):
+        arr = source
+        if arr.dtype != np.uint8:
+            arr = np.clip(arr, 0, 255).astype(np.uint8)
+        if arr.ndim == 2:
+            return np.dstack([arr, arr, arr, np.full_like(arr, 255)])
+        if arr.ndim == 3 and arr.shape[2] == 3:
+            alpha = np.full((arr.shape[0], arr.shape[1], 1), 255, dtype=np.uint8)
+            return np.ascontiguousarray(np.concatenate([arr, alpha], axis=2))
+        if arr.ndim == 3 and arr.shape[2] == 4:
+            return np.ascontiguousarray(arr)
+        raise ValueError(f"Unsupported ndarray shape for RGBA image: {arr.shape}")
+
+    if isinstance(source, Image.Image):
+        return np.ascontiguousarray(np.array(source.convert("RGBA"), dtype=np.uint8))
+
+    path = Path(source)
+    with Image.open(path) as img:
+        return np.ascontiguousarray(np.array(img.convert("RGBA"), dtype=np.uint8))
+
+
+def save_rgba(img_rgba: np.ndarray, output_path: Path | str) -> Path:
+    """Save a uint8 RGBA array as a 32-bit PNG, creating parent directories as needed."""
+    rgba = load_rgba(img_rgba)
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(rgba, mode="RGBA").save(out, format="PNG")
+    return out
+
+
+def load_mask(source: ImageInput, target_size: tuple[int, int] | None = None) -> np.ndarray:
+    """Load a mask as a contiguous uint8 2D array `(H, W)` with values in `[0, 255]`.
+
+    For 4-channel RGBA images, the alpha channel is extracted as the mask when it
+    contains any variation; otherwise luminance is used.
+    """
+    if isinstance(source, np.ndarray):
+        arr = source
+        if arr.dtype != np.uint8:
+            arr = np.clip(arr, 0, 255).astype(np.uint8)
+        if arr.ndim == 2:
+            mask = arr
+        elif arr.ndim == 3 and arr.shape[2] == 4:
+            alpha = arr[:, :, 3]
+            if np.any(alpha < 255):
+                mask = alpha
+            else:
+                mask = cv2.cvtColor(arr[:, :, :3], cv2.COLOR_RGB2GRAY)
+        elif arr.ndim == 3 and arr.shape[2] == 3:
+            mask = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+        elif arr.ndim == 3 and arr.shape[2] == 1:
+            mask = arr[:, :, 0]
+        else:
+            raise ValueError(f"Unsupported mask ndarray shape: {arr.shape}")
+    elif isinstance(source, Image.Image):
+        mask = load_mask(np.array(source))
+    else:
+        with Image.open(Path(source)) as img:
+            mask = load_mask(np.array(img))
+
+    if target_size is not None:
+        target_w, target_h = target_size
+        if mask.shape[1] != target_w or mask.shape[0] != target_h:
+            mask = np.array(
+                Image.fromarray(mask, mode="L").resize(
+                    (target_w, target_h), resample=Image.Resampling.LANCZOS
+                ),
+                dtype=np.uint8,
+            )
+    return np.ascontiguousarray(mask)
+
+
+def normalize_bbox(bbox: list[int] | tuple[int, int, int, int] | Any) -> tuple[int, int, int, int]:
+    """Normalize bounding box to integer tuple `(x1, y1, x2, y2)`."""
+    if hasattr(bbox, "as_list"):
+        vals = bbox.as_list()
+    else:
+        vals = list(bbox)
+    if len(vals) != 4:
+        raise ValueError(f"Bounding box must contain 4 integers, got {len(vals)}")
+    x1, y1, x2, y2 = (int(v) for v in vals)
+    if x1 < 0 or y1 < 0 or x2 <= x1 or y2 <= y1:
+        raise ValueError(f"Invalid integer bounding box: {(x1, y1, x2, y2)}")
+    return (x1, y1, x2, y2)
+
+
+def exact_fit_rgba(img_rgba: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
+    """Resize a 32-bit RGBA image cleanly to exact `(target_w, target_h)` using premultiplied Lanczos."""
+    if target_w <= 0 or target_h <= 0:
+        raise ValueError(f"Target size must be positive, got ({target_w}, {target_h})")
+    rgba = load_rgba(img_rgba)
+    if rgba.shape[1] == target_w and rgba.shape[0] == target_h:
+        return rgba
+
+    # Resize RGB premultiplied by alpha to prevent dark/white fringe bleeding during resampling.
+    rgb = rgba[:, :, :3].astype(np.float32)
+    alpha = rgba[:, :, 3].astype(np.float32) / 255.0
+    premul_rgb = rgb * alpha[:, :, None]
+
+    resized_alpha = np.array(
+        Image.fromarray(rgba[:, :, 3], mode="L").resize(
+            (target_w, target_h), resample=Image.Resampling.LANCZOS
+        ),
+        dtype=np.float32,
+    )
+    alpha_norm = resized_alpha / 255.0
+
+    # Dilate source RGB into zero-alpha pixels prior to un-premultiplying edge fallback.
+    out_rgb = np.zeros((target_h, target_w, 3), dtype=np.float32)
+    for ch in range(3):
+        pil_ch = Image.fromarray(premul_rgb[:, :, ch], mode="F")
+        resized_ch = np.array(
+            pil_ch.resize((target_w, target_h), resample=Image.Resampling.LANCZOS),
+            dtype=np.float32,
+        )
+        out_rgb[:, :, ch] = resized_ch
+
+    valid = alpha_norm > (1.0 / 510.0)
+    unpremul = np.zeros_like(out_rgb)
+    unpremul[valid] = np.clip(out_rgb[valid] / alpha_norm[valid, None], 0.0, 255.0)
+
+    out_rgba = np.empty((target_h, target_w, 4), dtype=np.uint8)
+    out_rgba[:, :, :3] = np.clip(np.round(unpremul), 0, 255).astype(np.uint8)
+    out_rgba[:, :, 3] = np.clip(np.round(resized_alpha), 0, 255).astype(np.uint8)
+    return out_rgba
+
+
+def has_transparency(img_rgba: np.ndarray, threshold: int = 250) -> bool:
+    """Return True if an RGBA image contains meaningful transparent pixels."""
+    rgba = load_rgba(img_rgba)
+    return bool(np.any(rgba[:, :, 3] < threshold))
+
+
+def prepare_global_overview(
+    image_path_or_array: ImageInput,
+    max_dim: int = 512,
+    output_path: Path | str | None = None,
+) -> np.ndarray:
+    """Create a clean, aspect-preserving RGBA full-canvas overview with no annotations."""
+    if max_dim <= 0:
+        raise ValueError(f"max_dim must be positive, got {max_dim}")
+    rgba = load_rgba(image_path_or_array)
+    h, w = rgba.shape[:2]
+    longest = max(w, h)
+    if longest > max_dim:
+        scale = float(max_dim) / float(longest)
+        new_w = max(1, int(round(w * scale)))
+        new_h = max(1, int(round(h * scale)))
+        overview = exact_fit_rgba(rgba, new_w, new_h)
+    else:
+        overview = rgba.copy()
+
+    if output_path is not None:
+        save_rgba(overview, output_path)
+    return overview
+
+
+def compute_spatial_hint(
+    bbox: list[int] | tuple[int, int, int, int] | Any,
+    doc_w: int,
+    doc_h: int,
+) -> str:
+    """Describe the relative canvas position of `bbox` as a concise natural-language hint."""
+    if doc_w <= 0 or doc_h <= 0:
+        raise ValueError(f"Document dimensions must be positive, got ({doc_w}, {doc_h})")
+    x1, y1, x2, y2 = normalize_bbox(bbox)
+
+    x1_pct = int(round(max(0.0, min(100.0, (x1 / float(doc_w)) * 100.0))))
+    x2_pct = int(round(max(0.0, min(100.0, (x2 / float(doc_w)) * 100.0))))
+    y1_pct = int(round(max(0.0, min(100.0, (y1 / float(doc_h)) * 100.0))))
+    y2_pct = int(round(max(0.0, min(100.0, (y2 / float(doc_h)) * 100.0))))
+
+    cx = (x1 + x2) / (2.0 * float(doc_w))
+    cy = (y1 + y2) / (2.0 * float(doc_h))
+
+    if cy < 0.33:
+        vertical = "upper"
+    elif cy > 0.67:
+        vertical = "lower"
+    else:
+        vertical = "center"
+
+    if cx < 0.33:
+        horizontal = "left"
+    elif cx > 0.67:
+        horizontal = "right"
+    else:
+        horizontal = "center"
+
+    if vertical == "center" and horizontal == "center":
+        region = "center"
+    elif vertical == "center":
+        region = f"middle-{horizontal}"
+    elif horizontal == "center":
+        region = f"{vertical}-center"
+    else:
+        region = f"{vertical}-{horizontal}"
+
+    return f"{region} [x: {x1_pct}%-{x2_pct}%, y: {y1_pct}%-{y2_pct}%]"
+
+
+def dilate_rgb_into_transparent(img_rgba: np.ndarray, iterations: int = 6) -> np.ndarray:
+    """Propagate visible edge RGB values into transparent pixels to prevent upscaler halos."""
+    rgba = load_rgba(img_rgba).copy()
+    if iterations <= 0:
+        return rgba
+
+    alpha = rgba[:, :, 3]
+    valid = alpha > 0
+    if not np.any(valid) or np.all(valid):
+        return rgba
+
+    rgb = rgba[:, :, :3].astype(np.float32)
+    valid_mask = valid.astype(np.float32)
+    kernel = np.ones((3, 3), dtype=np.float32)
+
+    for _ in range(iterations):
+        neighbor_count = cv2.filter2D(
+            valid_mask, ddepth=cv2.CV_32F, kernel=kernel, borderType=cv2.BORDER_REPLICATE
+        )
+        fill_targets = (valid_mask == 0) & (neighbor_count > 0)
+        if not np.any(fill_targets):
+            break
+
+        for ch in range(3):
+            weighted_sum = cv2.filter2D(
+                rgb[:, :, ch] * valid_mask,
+                ddepth=cv2.CV_32F,
+                kernel=kernel,
+                borderType=cv2.BORDER_REPLICATE,
+            )
+            ch_arr = rgb[:, :, ch]
+            ch_arr[fill_targets] = weighted_sum[fill_targets] / neighbor_count[fill_targets]
+
+        valid_mask[fill_targets] = 1.0
+
+    rgba[:, :, :3] = np.clip(np.round(rgb), 0, 255).astype(np.uint8)
+    return rgba
+
+
+def alpha_safe_upscale(
+    img_rgba: np.ndarray,
+    target_w: int,
+    target_h: int,
+    upscale_rgb_fn: Callable[[Path, Path], Path],
+    temp_dir: Path,
+    dilation_iterations: int = 6,
+    upscale_alpha_with_callback: bool = False,
+) -> np.ndarray:
+    """Upscale a 32-bit RGBA image without black/white halo artifacts on transparent edges.
+
+    Steps:
+    1. Dilate RGB edge colors into `alpha == 0` regions.
+    2. Run `upscale_rgb_fn` on the opaque RGB proxy image.
+    3. Upscale the alpha channel separately (Lanczos by default, or callback when enabled).
+    4. Recombine RGB + Alpha into 32-bit RGBA and fit cleanly to exact `(target_w, target_h)`.
+    """
+    if target_w <= 0 or target_h <= 0:
+        raise ValueError(f"Target size must be positive, got ({target_w}, {target_h})")
+
+    temp_dir = Path(temp_dir)
+    temp_dir.mkdir(parents=True, exist_ok=True)
+
+    rgba = load_rgba(img_rgba)
+    dilated = dilate_rgb_into_transparent(rgba, iterations=dilation_iterations)
+
+    rgb_in_path = temp_dir / "upscale_rgb_in.png"
+    rgb_out_path = temp_dir / "upscale_rgb_out.png"
+    Image.fromarray(dilated[:, :, :3], mode="RGB").save(rgb_in_path, format="PNG")
+
+    returned_rgb_path = Path(upscale_rgb_fn(rgb_in_path, rgb_out_path))
+    with Image.open(returned_rgb_path) as up_rgb_img:
+        up_rgb = np.array(up_rgb_img.convert("RGB"), dtype=np.uint8)
+
+    up_h, up_w = up_rgb.shape[:2]
+
+    if upscale_alpha_with_callback and has_transparency(rgba, threshold=255):
+        alpha_in_path = temp_dir / "upscale_alpha_in.png"
+        alpha_out_path = temp_dir / "upscale_alpha_out.png"
+        alpha_rgb = np.dstack([rgba[:, :, 3], rgba[:, :, 3], rgba[:, :, 3]])
+        Image.fromarray(alpha_rgb, mode="RGB").save(alpha_in_path, format="PNG")
+        returned_alpha_path = Path(upscale_rgb_fn(alpha_in_path, alpha_out_path))
+        with Image.open(returned_alpha_path) as up_alpha_img:
+            up_alpha = np.array(up_alpha_img.convert("L"), dtype=np.uint8)
+        if up_alpha.shape[1] != up_w or up_alpha.shape[0] != up_h:
+            up_alpha = np.array(
+                Image.fromarray(up_alpha, mode="L").resize(
+                    (up_w, up_h), resample=Image.Resampling.LANCZOS
+                ),
+                dtype=np.uint8,
+            )
+    else:
+        up_alpha = np.array(
+            Image.fromarray(rgba[:, :, 3], mode="L").resize(
+                (up_w, up_h), resample=Image.Resampling.LANCZOS
+            ),
+            dtype=np.uint8,
+        )
+
+    recombined = np.dstack([up_rgb, up_alpha])
+    return exact_fit_rgba(recombined, target_w, target_h)
+
+
+def _exterior_ring_mask(
+    mask_alpha: np.ndarray,
+    orig_alpha: np.ndarray,
+    gen_alpha: np.ndarray,
+    ring_px: int,
+    alpha_threshold: int = 200,
+) -> np.ndarray:
+    """Return boolean mask of opaque pixels in the exterior ring (`mask_alpha == 0`)."""
+    outside = mask_alpha == 0
+    inside = ~outside
+    if not np.any(inside) or not np.any(outside):
+        return np.zeros_like(outside, dtype=bool)
+
+    dist_from_inside = cv2.distanceTransform(
+        outside.astype(np.uint8), distanceType=cv2.DIST_L2, maskSize=5
+    )
+    in_ring = outside & (dist_from_inside > 0.0) & (dist_from_inside <= float(max(1, ring_px)))
+    opaque = (orig_alpha > alpha_threshold) & (gen_alpha > alpha_threshold)
+    return in_ring & opaque
+
+
+def calibrate_delta_lab(
+    original_rgba: np.ndarray,
+    generated_rgba: np.ndarray,
+    mask_alpha: np.ndarray,
+    ring_px: int = 12,
+    strength: float = 1.0,
+) -> np.ndarray:
+    """Correct global L/a/b color drift measured strictly on opaque exterior-ring pixels.
+
+    Only pixels where `mask_alpha == 0`, `orig_alpha > 200`, and `gen_alpha > 200` are
+    sampled. The inverse delta is applied strictly to visible generated pixels
+    (`gen_alpha > 0`), leaving fully transparent pixels untouched.
+    """
+    orig = load_rgba(original_rgba)
+    gen = load_rgba(generated_rgba)
+    if gen.shape[:2] != orig.shape[:2]:
+        gen = exact_fit_rgba(gen, orig.shape[1], orig.shape[0])
+    mask = load_mask(mask_alpha, target_size=(orig.shape[1], orig.shape[0]))
+
+    if strength <= 0.0:
+        return gen.copy()
+
+    ring = _exterior_ring_mask(mask, orig[:, :, 3], gen[:, :, 3], ring_px=ring_px)
+    if int(np.count_nonzero(ring)) < 16:
+        return gen.copy()
+
+    orig_lab = cv2.cvtColor(orig[:, :, :3], cv2.COLOR_RGB2LAB).astype(np.float32)
+    gen_lab = cv2.cvtColor(gen[:, :, :3], cv2.COLOR_RGB2LAB).astype(np.float32)
+
+    delta = np.median(gen_lab[ring] - orig_lab[ring], axis=0)
+    visible = gen[:, :, 3] > 0
+    if not np.any(visible):
+        return gen.copy()
+
+    corrected_lab = gen_lab.copy()
+    corrected_lab[visible] = np.clip(
+        gen_lab[visible] - (delta * float(strength)), 0.0, 255.0
+    )
+    corrected_rgb = cv2.cvtColor(corrected_lab.astype(np.uint8), cv2.COLOR_LAB2RGB)
+
+    out = gen.copy()
+    out[:, :, :3] = gen[:, :, :3]
+    out[visible, :3] = corrected_rgb[visible]
+    return out
+
+
+def match_luminance_grain(
+    original_rgba: np.ndarray,
+    generated_rgba: np.ndarray,
+    mask_alpha: np.ndarray,
+    ring_px: int = 12,
+    strength: float = 0.6,
+    seed: int = 0,
+) -> np.ndarray:
+    """Synthesize subtle luminance grain on visible generated pixels matching exterior noise."""
+    orig = load_rgba(original_rgba)
+    gen = load_rgba(generated_rgba)
+    if gen.shape[:2] != orig.shape[:2]:
+        gen = exact_fit_rgba(gen, orig.shape[1], orig.shape[0])
+    mask = load_mask(mask_alpha, target_size=(orig.shape[1], orig.shape[0]))
+
+    if strength <= 0.0:
+        return gen.copy()
+
+    ring = _exterior_ring_mask(mask, orig[:, :, 3], gen[:, :, 3], ring_px=ring_px)
+    if int(np.count_nonzero(ring)) < 16:
+        return gen.copy()
+
+    orig_lab = cv2.cvtColor(orig[:, :, :3], cv2.COLOR_RGB2LAB).astype(np.float32)
+    gen_lab = cv2.cvtColor(gen[:, :, :3], cv2.COLOR_RGB2LAB).astype(np.float32)
+
+    orig_l = orig_lab[:, :, 0]
+    gen_l = gen_lab[:, :, 0]
+
+    orig_hp = orig_l - cv2.GaussianBlur(orig_l, (0, 0), sigmaX=1.2)
+    gen_hp = gen_l - cv2.GaussianBlur(gen_l, (0, 0), sigmaX=1.2)
+
+    orig_std = float(np.std(orig_hp[ring]))
+    gen_std = float(np.std(gen_hp[ring]))
+    target_noise_std = max(0.0, orig_std - gen_std) * float(strength)
+    target_noise_std = min(target_noise_std, 12.0)
+
+    if target_noise_std < 0.05:
+        return gen.copy()
+
+    visible = gen[:, :, 3] > 0
+    if not np.any(visible):
+        return gen.copy()
+
+    rng = np.random.default_rng(seed)
+    noise = rng.normal(loc=0.0, scale=target_noise_std, size=gen_l.shape).astype(np.float32)
+
+    out_lab = gen_lab.copy()
+    out_lab[visible, 0] = np.clip(gen_l[visible] + noise[visible], 0.0, 255.0)
+    out_rgb = cv2.cvtColor(out_lab.astype(np.uint8), cv2.COLOR_LAB2RGB)
+
+    out = gen.copy()
+    out[:, :, :3] = gen[:, :, :3]
+    out[visible, :3] = out_rgb[visible]
+    return out
+
+
+def compute_inward_feather_mask(mask_alpha: np.ndarray, feather_px: int = 4) -> np.ndarray:
+    """Compute a strict inward-only float32 feather mask in `[0.0, 1.0]`.
+
+    Mathematically guarantees `0.0` everywhere `mask_alpha == 0` (0-pixel exterior bleed).
+    Soft alpha values in the input mask are preserved multiplicatively inside the selection.
+    """
+    mask = load_mask(mask_alpha)
+    inside = mask > 0
+    if not np.any(inside):
+        return np.zeros(mask.shape, dtype=np.float32)
+
+    base = mask.astype(np.float32) / 255.0
+    if feather_px <= 0:
+        return np.where(inside, base, 0.0).astype(np.float32)
+
+    dist = cv2.distanceTransform(
+        inside.astype(np.uint8), distanceType=cv2.DIST_L2, maskSize=5
+    )
+    ramp = np.clip(dist / float(feather_px), 0.0, 1.0)
+    inward = np.where(inside, base * ramp, 0.0).astype(np.float32)
+    return inward
+
+
+def composite_zero_bleed(
+    original_rgba: ImageInput,
+    generated_rgba: ImageInput,
+    mask_alpha: ImageInput,
+    crop_w: int | None = None,
+    crop_h: int | None = None,
+    feather_px: int = 4,
+    edge_blend: bool = True,
+    ring_px: int = 12,
+    color_match_strength: float = 1.0,
+    grain_match: bool = False,
+    grain_strength: float = 0.6,
+    lock_original_alpha: bool = False,
+    seed: int = 0,
+) -> np.ndarray:
+    """Run the 5-layer zero-bleed RGBA composite pipeline returning exact `(crop_h, crop_w, 4)`.
+
+    Layers:
+    1. Exact integer size fit to `(crop_w, crop_h)` (defaults to original crop dimensions).
+    2. Exterior-ring Delta-LAB color/luminance calibration (opaque pixels only).
+    3. Optional luminance grain matching (opaque exterior ring only).
+    4. Strict inward-only feather clipping (`0.0` everywhere outside `mask_alpha > 0`).
+    5. Alpha-safe combination (`ai_alpha * inward_mask`, optionally `* orig_alpha`).
+    """
+    orig = load_rgba(original_rgba)
+    target_w = orig.shape[1] if crop_w is None else int(crop_w)
+    target_h = orig.shape[0] if crop_h is None else int(crop_h)
+
+    orig_fit = exact_fit_rgba(orig, target_w, target_h)
+    gen_fit = exact_fit_rgba(load_rgba(generated_rgba), target_w, target_h)
+    mask_fit = load_mask(mask_alpha, target_size=(target_w, target_h))
+
+    working = gen_fit
+    if edge_blend and color_match_strength > 0.0:
+        working = calibrate_delta_lab(
+            orig_fit,
+            working,
+            mask_fit,
+            ring_px=ring_px,
+            strength=color_match_strength,
+        )
+
+    if grain_match and grain_strength > 0.0:
+        working = match_luminance_grain(
+            orig_fit,
+            working,
+            mask_fit,
+            ring_px=ring_px,
+            strength=grain_strength,
+            seed=seed,
+        )
+
+    inward_mask = compute_inward_feather_mask(mask_fit, feather_px=feather_px)
+    ai_alpha = working[:, :, 3].astype(np.float32) / 255.0
+    combined_alpha = ai_alpha * inward_mask
+
+    if lock_original_alpha:
+        orig_alpha = orig_fit[:, :, 3].astype(np.float32) / 255.0
+        combined_alpha = combined_alpha * orig_alpha
+
+    # Guarantee strictly zero alpha (and zero residual RGB bleed) outside the selection mask.
+    final_alpha_u8 = np.clip(np.round(combined_alpha * 255.0), 0, 255).astype(np.uint8)
+    final_alpha_u8[mask_fit == 0] = 0
+
+    out = np.zeros((target_h, target_w, 4), dtype=np.uint8)
+    visible = final_alpha_u8 > 0
+    out[visible, :3] = working[visible, :3]
+    out[:, :, 3] = final_alpha_u8
+    return out
+
+
+def wrap_prompt_with_context(
+    prompt: str,
+    spatial_hint: str = "",
+    preserve_rgba: bool = False,
+    rgba_prefix: str = "",
+    rgba_suffix: str = "",
+    mode: str = "generative_fill",
+) -> str:
+    """Build the model prompt with Dual-View spatial hints and optional RGBA directive."""
+    base = prompt.strip()
+    parts: list[str] = []
+
+    if mode == "generative_fill" and spatial_hint:
+        parts.append(
+            f"Edit only the masked region located in the {spatial_hint} of the full canvas; "
+            "match global lighting, perspective, and palette."
+        )
+    elif mode == "generative_expand" and spatial_hint:
+        parts.append(
+            f"Seamlessly extend the canvas beyond the existing image around {spatial_hint}; "
+            "preserve coherent geometry and lighting."
+        )
+    elif mode == "multi_reference" and spatial_hint:
+        parts.append(f"Use the reference images coherently around the {spatial_hint}.")
+    elif spatial_hint and mode != "text_to_image":
+        parts.append(f"Target region: {spatial_hint}.")
+
+    parts.append(base)
+    wrapped = " ".join(p for p in parts if p).strip()
+
+    if preserve_rgba:
+        prefix = rgba_prefix.strip()
+        suffix = rgba_suffix.strip()
+        if prefix and not wrapped.startswith(prefix):
+            wrapped = f"{prefix} {wrapped}"
+        if suffix and not wrapped.endswith(suffix):
+            wrapped = f"{wrapped} {suffix}"
+
+    return wrapped.strip()
