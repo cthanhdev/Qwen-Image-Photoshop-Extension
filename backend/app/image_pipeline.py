@@ -535,6 +535,32 @@ def composite_zero_bleed(
     return out
 
 
+def prepare_inpaint_mask_and_init(
+    local_crop_path: Path | str,
+    local_mask_path: Path | str,
+    target_w: int,
+    target_h: int,
+    out_dir: Path | str,
+    prefix: str = "render",
+) -> tuple[Path, Path]:
+    """Prepare size-matched RGBA init image and 8-bit grayscale (`L`) mask for `sd-cli`.
+
+    Preserves arbitrary mask shapes including concave polygons, interior holes,
+    disjoint islands, and soft feathered alpha edges (`255` = regenerate, `0` = keep).
+    """
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    init_rgba = exact_fit_rgba(load_rgba(local_crop_path), target_w, target_h)
+    init_path = out / f"{prefix}_init.png"
+    save_rgba(init_rgba, init_path)
+
+    mask_l = load_mask(local_mask_path, target_size=(target_w, target_h))
+    mask_path = out / f"{prefix}_mask_l.png"
+    Image.fromarray(mask_l, mode="L").save(mask_path, format="PNG")
+    return init_path, mask_path
+
+
 def wrap_prompt_with_context(
     prompt: str,
     spatial_hint: str = "",
@@ -542,8 +568,9 @@ def wrap_prompt_with_context(
     rgba_prefix: str = "",
     rgba_suffix: str = "",
     mode: str = "generative_fill",
+    has_mask_ref: bool = False,
 ) -> str:
-    """Build the model prompt with Dual-View spatial hints and optional RGBA directive."""
+    """Build the model prompt with Dual-View spatial hints, mask guidance, and RGBA directive."""
     base = prompt.strip()
     parts: list[str] = []
 
@@ -561,6 +588,13 @@ def wrap_prompt_with_context(
         parts.append(f"Use the reference images coherently around the {spatial_hint}.")
     elif spatial_hint and mode != "text_to_image":
         parts.append(f"Target region: {spatial_hint}.")
+
+    if has_mask_ref:
+        parts.append(
+            "The grayscale mask reference marks the exact arbitrary shape in WHITE to regenerate "
+            "and BLACK regions to keep completely untouched; fit all generated content naturally "
+            "inside the white masked shape."
+        )
 
     parts.append(base)
     wrapped = " ".join(p for p in parts if p).strip()
