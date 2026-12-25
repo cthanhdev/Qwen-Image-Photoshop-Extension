@@ -29,6 +29,7 @@ services:
       WORK_DIR: /app/runtime/jobs
       PRESETS_DIR: /app/backend/presets
       HARDWARE_PROFILE: ${HARDWARE_PROFILE:-auto}
+      ENABLE_VRAM_SAFETY_CAP: ${ENABLE_VRAM_SAFETY_CAP:-false}
       DEFAULT_MODEL_PRESET: ${DEFAULT_MODEL_PRESET:-qwen-image-2.1-turbo-q4km}
       DEFAULT_UPSCALER_PRESET: ${DEFAULT_UPSCALER_PRESET:-4x-nmkd-siax-200k}
       SD_SERVER_IDLE_UNLOAD_SEC: ${SD_SERVER_IDLE_UNLOAD_SEC:-60}
