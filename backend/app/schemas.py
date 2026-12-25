@@ -1,0 +1,244 @@
+"""Pydantic v2 request and response schemas for the local backend API and File-Queue IPC."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+AIMode = Literal[
+    "generative_fill",
+    "generative_expand",
+    "global_edit",
+    "multi_reference",
+    "text_to_image",
+]
+
+JobState = Literal["queued", "running", "completed", "failed", "cancelled"]
+
+ResolutionZone = Literal[
+    "zone1_pad_to_floor",
+    "zone2_native",
+    "zone3_cap_and_upscale",
+]
+
+
+class BBox(BaseModel):
+    """Integer canvas bounding box `[x1, y1, x2, y2]` with exclusive bottom-right."""
+
+    x1: int = Field(ge=0)
+    y1: int = Field(ge=0)
+    x2: int = Field(gt=0)
+    y2: int = Field(gt=0)
+
+    @field_validator("x2")
+    @classmethod
+    def _validate_x2(cls, value: int, info: Any) -> int:
+        x1 = info.data.get("x1")
+        if x1 is not None and value <= x1:
+            raise ValueError("x2 must be greater than x1")
+        return value
+
+    @field_validator("y2")
+    @classmethod
+    def _validate_y2(cls, value: int, info: Any) -> int:
+        y1 = info.data.get("y1")
+        if y1 is not None and value <= y1:
+            raise ValueError("y2 must be greater than y1")
+        return value
+
+    @property
+    def width(self) -> int:
+        return self.x2 - self.x1
+
+    @property
+    def height(self) -> int:
+        return self.y2 - self.y1
+
+    def as_list(self) -> list[int]:
+        return [self.x1, self.y1, self.x2, self.y2]
+
+
+class HealthResponse(BaseModel):
+    """Response for `GET /health`."""
+
+    status: Literal["ok"] = "ok"
+    version: str = "0.1.0"
+    ipc_enabled: bool = False
+
+
+class StatusResponse(BaseModel):
+    """Response for `GET /status` with hardware, profile, engine, and active jobs."""
+
+    status: Literal["ready", "busy"] = "ready"
+    hardware: dict[str, Any]
+    profile: dict[str, Any]
+    engine_mode: Literal["sd_cli", "sd_server"]
+    active_jobs: list[str] = Field(default_factory=list)
+    default_model_preset: str
+    default_upscaler_preset: str
+    ipc_enabled: bool = False
+    ipc_dir: str = ""
+
+
+class PresetsResponse(BaseModel):
+    """Response for `GET /presets` listing model and upscaler presets."""
+
+    models: list[dict[str, Any]]
+    upscalers: list[dict[str, Any]]
+    default_model_preset: str
+    default_upscaler_preset: str
+
+
+class PlanRequest(BaseModel):
+    """Request for `POST /plan` computing the 3-zone resolution plan and context hints."""
+
+    mode: AIMode = "generative_fill"
+    doc_w: int = Field(gt=0)
+    doc_h: int = Field(gt=0)
+    mask_w: int = Field(gt=0)
+    mask_h: int = Field(gt=0)
+    bbox: BBox | None = None
+    local_crop_path: str | None = None
+    base_padding_ratio: float = Field(default=0.35, ge=0.0, le=2.0)
+    model_preset_id: str | None = None
+    final_steps: int | None = Field(default=None, ge=1, le=100)
+    draft_steps: int | None = Field(default=None, ge=1, le=50)
+    preserve_rgba: bool | None = None
+
+
+class PlanResponse(BaseModel):
+    """Response for `POST /plan`."""
+
+    plan: dict[str, Any]
+    spatial_hint: str
+    has_transparency: bool
+    preserve_rgba: bool
+    profile_name: str
+    max_render_dim: int
+
+
+class DraftRequest(BaseModel):
+    """Request for `POST /jobs/draft` generating fast preview candidates with saved seeds."""
+
+    mode: AIMode = "generative_fill"
+    prompt: str = Field(min_length=1)
+    doc_w: int = Field(gt=0)
+    doc_h: int = Field(gt=0)
+    bbox: BBox | None = None
+    local_crop_path: str | None = None
+    local_mask_path: str | None = None
+    global_overview_path: str | None = None
+    ref_image_paths: list[str] = Field(default_factory=list)
+    num_candidates: int = Field(default=3, ge=1, le=6)
+    seeds: list[int] | None = None
+    base_padding_ratio: float = Field(default=0.35, ge=0.0, le=2.0)
+    model_preset_id: str | None = None
+    upscaler_preset_id: str | None = None
+    preserve_rgba: bool | None = None
+    draft_steps: int | None = Field(default=None, ge=1, le=50)
+    final_steps: int | None = Field(default=None, ge=1, le=100)
+    width: int | None = Field(default=None, gt=0)
+    height: int | None = Field(default=None, gt=0)
+
+
+class DraftCandidate(BaseModel):
+    """Single fast draft candidate metadata returned from stage 1."""
+
+    index: int = Field(ge=0)
+    seed: int
+    preview_path: str
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+
+
+class DraftResponse(BaseModel):
+    """Response for `POST /jobs/draft`."""
+
+    job_id: str
+    session_id: str
+    status: JobState = "completed"
+    mode: AIMode
+    candidates: list[DraftCandidate]
+    plan: dict[str, Any]
+    spatial_hint: str
+    preserve_rgba: bool
+    anchor_bbox: list[int] | None = None
+    session_path: str
+
+
+class FinalRequest(BaseModel):
+    """Request for `POST /jobs/final` performing seed-locked full-quality synthesis."""
+
+    session_id: str = Field(min_length=1)
+    seed: int
+    strict_layout_lock: bool = False
+    layout_lock_strength: float = Field(default=0.55, ge=0.05, le=1.0)
+    lock_original_alpha: bool = False
+    edge_blend: bool = True
+    feather_px: int = Field(default=4, ge=0, le=128)
+    grain_match: bool = False
+    grain_strength: float = Field(default=0.6, ge=0.0, le=2.0)
+    color_match_strength: float = Field(default=1.0, ge=0.0, le=2.0)
+    ring_px: int = Field(default=12, ge=1, le=128)
+    upscaler_preset_id: str | None = None
+    final_steps: int | None = Field(default=None, ge=1, le=100)
+    prompt_override: str | None = None
+    preserve_rgba_override: bool | None = None
+
+
+class FinalResponse(BaseModel):
+    """Response for `POST /jobs/final`."""
+
+    job_id: str
+    session_id: str
+    status: JobState = "completed"
+    seed: int
+    output_path: str
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    anchor_bbox: list[int] | None = None
+    upscaled: bool = False
+    preserve_rgba: bool = False
+    plan: dict[str, Any]
+    composite_applied: bool = False
+
+
+class JobStatusResponse(BaseModel):
+    """Response for `GET /jobs/{job_id}`."""
+
+    job_id: str
+    session_id: str | None = None
+    kind: Literal["draft", "final"] = "draft"
+    status: JobState
+    step: int = 0
+    total_steps: int = 0
+    message: str = ""
+    result: dict[str, Any] | None = None
+    error: str | None = None
+    created_at: float
+    updated_at: float
+
+
+class CancelJobResponse(BaseModel):
+    """Response for `POST /jobs/{job_id}/cancel`."""
+
+    job_id: str
+    cancelled: bool
+    status: JobState
+
+
+class FreeVramResponse(BaseModel):
+    """Response for `POST /vram/free`."""
+
+    freed: bool
+    message: str = ""
+
+
+class ErrorResponse(BaseModel):
+    """Structured error payload for HTTP responses and File-Queue IPC failures."""
+
+    error: str
+    detail: str | None = None
+    code: str | None = None
+    status_code: int = 500

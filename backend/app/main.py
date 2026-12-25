@@ -1,0 +1,919 @@
+"""FastAPI local backend service and shared dispatcher for HTTP and File-Queue IPC."""
+
+from __future__ import annotations
+
+import json
+import logging
+import secrets
+import threading
+import time
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+
+from .config import AppSettings, get_settings
+from .hardware import HardwareInfo, HardwareProfile, detect_hardware, resolve_profile
+from .image_pipeline import (
+    alpha_safe_upscale,
+    composite_zero_bleed,
+    compute_spatial_hint,
+    exact_fit_rgba,
+    has_transparency,
+    load_rgba,
+    prepare_global_overview,
+    save_rgba,
+    wrap_prompt_with_context,
+)
+from .ipc_watcher import FileIPCWatcher
+from .planner import ResolutionPlan, plan_resolution
+from .presets import ModelPreset, PresetRegistry, UpscalerPreset
+from .schemas import (
+    CancelJobResponse,
+    DraftCandidate,
+    DraftRequest,
+    DraftResponse,
+    ErrorResponse,
+    FinalRequest,
+    FinalResponse,
+    FreeVramResponse,
+    HealthResponse,
+    JobState,
+    JobStatusResponse,
+    PlanRequest,
+    PlanResponse,
+    PresetsResponse,
+    StatusResponse,
+)
+from .sd_runner import GenerationRequest, SDRunner
+
+logger = logging.getLogger(__name__)
+
+APP_VERSION = "0.1.0"
+
+
+class JobCancelledError(RuntimeError):
+    """Raised internally when a job is cancelled by the user."""
+
+
+class NotFoundError(LookupError):
+    """Raised when a session, job, preset, or input file cannot be found."""
+
+
+class BackendService:
+    """Core orchestration service shared identically by FastAPI routes and File-Queue IPC."""
+
+    def __init__(
+        self,
+        settings: AppSettings,
+        runner: SDRunner | Any | None = None,
+        registry: PresetRegistry | None = None,
+    ) -> None:
+        self.settings = settings
+        self.registry = registry or PresetRegistry(settings.presets_dir)
+        self.runner = runner if runner is not None else SDRunner(settings)
+        self.ipc_watcher: FileIPCWatcher | None = None
+        self._lock = threading.Lock()
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._cancelled_jobs: set[str] = set()
+
+    def attach_ipc_watcher(self, watcher: FileIPCWatcher | None) -> None:
+        """Attach the active File-Queue IPC watcher for live progress mirroring."""
+        self.ipc_watcher = watcher
+
+    def _get_hardware_and_profile(self) -> tuple[HardwareInfo, HardwareProfile]:
+        hw = detect_hardware()
+        profile = resolve_profile(self.settings.hardware_profile, hw)
+        return hw, profile
+
+    def _get_model_preset(self, preset_id: str | None = None) -> ModelPreset:
+        target_id = preset_id or self.settings.default_model_preset
+        try:
+            preset = self.registry.get_model(target_id)
+        except KeyError as exc:
+            raise NotFoundError(f"Model preset not found: {target_id}") from exc
+        if preset is None:
+            raise NotFoundError(f"Model preset not found: {target_id}")
+        return preset
+
+    def _get_upscaler_preset(self, preset_id: str | None = None) -> UpscalerPreset:
+        target_id = preset_id or self.settings.default_upscaler_preset
+        try:
+            preset = self.registry.get_upscaler(target_id)
+        except KeyError as exc:
+            raise NotFoundError(f"Upscaler preset not found: {target_id}") from exc
+        if preset is None:
+            raise NotFoundError(f"Upscaler preset not found: {target_id}")
+        return preset
+
+    def _create_job(self, kind: str, session_id: str | None = None) -> str:
+        job_id = uuid.uuid4().hex[:12]
+        now = time.time()
+        record = {
+            "job_id": job_id,
+            "session_id": session_id,
+            "kind": kind,
+            "status": "queued",
+            "step": 0,
+            "total_steps": 0,
+            "message": "Queued",
+            "result": None,
+            "error": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+        with self._lock:
+            self._jobs[job_id] = record
+        self._publish_progress(record)
+        return job_id
+
+    def _update_job(
+        self,
+        job_id: str,
+        *,
+        status: JobState | None = None,
+        step: int | None = None,
+        total_steps: int | None = None,
+        message: str | None = None,
+        result: dict[str, Any] | None = None,
+        error: str | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            record = self._jobs[job_id]
+            if status is not None:
+                record["status"] = status
+            if step is not None:
+                record["step"] = int(step)
+            if total_steps is not None:
+                record["total_steps"] = int(total_steps)
+            if message is not None:
+                record["message"] = message
+            if result is not None:
+                record["result"] = result
+            if error is not None:
+                record["error"] = error
+            record["updated_at"] = time.time()
+            snapshot = dict(record)
+        self._publish_progress(snapshot)
+        return snapshot
+
+    def _publish_progress(self, record: dict[str, Any]) -> None:
+        watcher = self.ipc_watcher
+        if watcher is None:
+            return
+        try:
+            watcher.write_progress(
+                record["job_id"],
+                {
+                    "status": record["status"],
+                    "session_id": record.get("session_id"),
+                    "kind": record.get("kind"),
+                    "step": record["step"],
+                    "total_steps": record["total_steps"],
+                    "message": record["message"],
+                    "error": record.get("error"),
+                    "updated_at": record["updated_at"],
+                },
+            )
+        except Exception:
+            logger.debug("Failed to publish IPC progress for job %s", record["job_id"])
+
+    def _is_cancelled(self, job_id: str) -> bool:
+        with self._lock:
+            return job_id in self._cancelled_jobs
+
+    def _active_job_ids(self) -> list[str]:
+        with self._lock:
+            return [
+                jid
+                for jid, rec in self._jobs.items()
+                if rec["status"] in ("queued", "running")
+            ]
+
+    def _detect_preserve_rgba(
+        self,
+        mode: str,
+        explicit_override: bool | None,
+        local_crop_path: str | None,
+    ) -> tuple[bool, bool]:
+        """Return `(detected_has_transparency, effective_preserve_rgba)`."""
+        detected = False
+        if local_crop_path:
+            crop_file = Path(local_crop_path)
+            if crop_file.is_file():
+                detected = has_transparency(load_rgba(crop_file))
+        if explicit_override is not None:
+            return detected, bool(explicit_override)
+        if mode == "generative_expand":
+            return detected, False
+        return detected, detected
+
+    @staticmethod
+    def _allocate_seeds(requested_seeds: list[int] | None, count: int) -> list[int]:
+        seeds: list[int] = []
+        seen: set[int] = set()
+        for value in requested_seeds or []:
+            ival = int(value) & 0x7FFFFFFF
+            if ival not in seen:
+                seeds.append(ival)
+                seen.add(ival)
+            if len(seeds) >= count:
+                return seeds
+        while len(seeds) < count:
+            candidate = secrets.randbelow(2_147_483_646) + 1
+            if candidate not in seen:
+                seeds.append(candidate)
+                seen.add(candidate)
+        return seeds
+
+    def health(self) -> HealthResponse:
+        """Return basic liveness info."""
+        ipc_enabled = bool(self.ipc_watcher is not None and self.ipc_watcher.is_running)
+        return HealthResponse(status="ok", version=APP_VERSION, ipc_enabled=ipc_enabled)
+
+    def status(self) -> StatusResponse:
+        """Return hardware profile, engine status, and active jobs."""
+        hw, profile = self._get_hardware_and_profile()
+        active = self._active_job_ids()
+        ipc_enabled = bool(self.ipc_watcher is not None and self.ipc_watcher.is_running)
+        return StatusResponse(
+            status="busy" if active else "ready",
+            hardware=hw.model_dump(),
+            profile=profile.model_dump(),
+            engine_mode=profile.engine_mode,
+            active_jobs=active,
+            default_model_preset=self.settings.default_model_preset,
+            default_upscaler_preset=self.settings.default_upscaler_preset,
+            ipc_enabled=ipc_enabled,
+            ipc_dir=str(self.settings.ipc_dir),
+        )
+
+    def presets(self) -> PresetsResponse:
+        """List all configured model and upscaler presets."""
+        models = [m.model_dump() for m in self.registry.list_models()]
+        upscalers = [u.model_dump() for u in self.registry.list_upscalers()]
+        return PresetsResponse(
+            models=models,
+            upscalers=upscalers,
+            default_model_preset=self.settings.default_model_preset,
+            default_upscaler_preset=self.settings.default_upscaler_preset,
+        )
+
+    def plan(self, req: PlanRequest) -> PlanResponse:
+        """Compute the 3-zone resolution plan, spatial hint, and transparency state."""
+        _, profile = self._get_hardware_and_profile()
+        preset = self._get_model_preset(req.model_preset_id)
+        res_plan = plan_resolution(
+            mask_w=req.mask_w,
+            mask_h=req.mask_h,
+            doc_w=req.doc_w,
+            doc_h=req.doc_h,
+            profile=profile,
+            base_padding_ratio=req.base_padding_ratio,
+            final_steps=req.final_steps or preset.steps,
+            draft_steps=req.draft_steps or preset.draft_steps,
+        )
+        spatial_hint = (
+            compute_spatial_hint(req.bbox, req.doc_w, req.doc_h) if req.bbox else ""
+        )
+        detected, preserve = self._detect_preserve_rgba(
+            mode=req.mode,
+            explicit_override=req.preserve_rgba,
+            local_crop_path=req.local_crop_path,
+        )
+        return PlanResponse(
+            plan=res_plan.model_dump(),
+            spatial_hint=spatial_hint,
+            has_transparency=detected,
+            preserve_rgba=preserve,
+            profile_name=profile.name,
+            max_render_dim=profile.max_render_dim,
+        )
+
+    def run_draft(self, req: DraftRequest) -> DraftResponse:
+        """Execute Stage 1: generate fast draft preview candidates with distinct saved seeds."""
+        session_id = uuid.uuid4().hex[:12]
+        job_id = self._create_job("draft", session_id=session_id)
+        session_dir = self.settings.work_dir / session_id
+        drafts_dir = session_dir / "drafts"
+        drafts_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            self._update_job(job_id, status="running", message="Planning draft candidates")
+            _, profile = self._get_hardware_and_profile()
+            preset = self._get_model_preset(req.model_preset_id)
+
+            anchor_bbox: list[int] | None = req.bbox.as_list() if req.bbox else None
+            if req.bbox is not None:
+                mask_w = req.bbox.width
+                mask_h = req.bbox.height
+            else:
+                mask_w = req.width or req.doc_w
+                mask_h = req.height or req.doc_h
+
+            res_plan = plan_resolution(
+                mask_w=mask_w,
+                mask_h=mask_h,
+                doc_w=req.doc_w,
+                doc_h=req.doc_h,
+                profile=profile,
+                base_padding_ratio=req.base_padding_ratio,
+                final_steps=req.final_steps or preset.steps,
+                draft_steps=req.draft_steps or preset.draft_steps,
+            )
+
+            spatial_hint = (
+                compute_spatial_hint(req.bbox, req.doc_w, req.doc_h) if req.bbox else ""
+            )
+            _, preserve_rgba = self._detect_preserve_rgba(
+                mode=req.mode,
+                explicit_override=req.preserve_rgba,
+                local_crop_path=req.local_crop_path,
+            )
+            effective_preserve_rgba = bool(preserve_rgba and preset.supports_rgba)
+
+            ref_images: list[Path] = []
+            if req.local_crop_path:
+                crop_path = Path(req.local_crop_path)
+                if not crop_path.is_file():
+                    raise NotFoundError(f"local_crop_path not found: {crop_path}")
+                ref_images.append(crop_path)
+
+            if req.global_overview_path and not res_plan.skip_global_overview:
+                overview_src = Path(req.global_overview_path)
+                if overview_src.is_file():
+                    overview_clean = session_dir / "global_overview.png"
+                    prepare_global_overview(
+                        overview_src, max_dim=512, output_path=overview_clean
+                    )
+                    ref_images.append(overview_clean)
+
+            for extra_ref in req.ref_image_paths:
+                extra_path = Path(extra_ref)
+                if extra_path.is_file():
+                    ref_images.append(extra_path)
+
+            wrapped_prompt = wrap_prompt_with_context(
+                prompt=req.prompt,
+                spatial_hint=spatial_hint,
+                preserve_rgba=effective_preserve_rgba,
+                rgba_prefix=preset.rgba_prefix,
+                rgba_suffix=preset.rgba_suffix,
+                mode=req.mode,
+            )
+
+            seeds = self._allocate_seeds(req.seeds, req.num_candidates)
+            total_steps = max(1, len(seeds) * res_plan.draft_steps)
+            self._update_job(
+                job_id,
+                step=0,
+                total_steps=total_steps,
+                message=f"Generating {len(seeds)} draft candidates",
+            )
+
+            candidates: list[DraftCandidate] = []
+            for idx, seed in enumerate(seeds):
+                if self._is_cancelled(job_id):
+                    raise JobCancelledError(f"Job {job_id} was cancelled")
+
+                out_path = drafts_dir / f"draft_{idx}_seed_{seed}.png"
+                gen_req = GenerationRequest(
+                    prompt=wrapped_prompt,
+                    width=res_plan.draft_w,
+                    height=res_plan.draft_h,
+                    steps=res_plan.draft_steps,
+                    seed=seed,
+                    ref_images=ref_images,
+                    output_path=out_path,
+                    preserve_rgba=effective_preserve_rgba,
+                    is_draft=True,
+                )
+
+                base_step = idx * res_plan.draft_steps
+
+                def _on_progress(
+                    step: int,
+                    _sub_total: int,
+                    msg: str,
+                    _offset: int = base_step,
+                    _idx: int = idx,
+                ) -> None:
+                    self._update_job(
+                        job_id,
+                        step=_offset + max(0, step),
+                        total_steps=total_steps,
+                        message=f"Draft {_idx + 1}/{len(seeds)}: {msg}",
+                    )
+
+                generated_path = Path(
+                    self.runner.run_generation(
+                        job_id, gen_req, preset, profile, on_progress=_on_progress
+                    )
+                )
+                candidates.append(
+                    DraftCandidate(
+                        index=idx,
+                        seed=seed,
+                        preview_path=str(generated_path),
+                        width=res_plan.draft_w,
+                        height=res_plan.draft_h,
+                    )
+                )
+                self._update_job(
+                    job_id,
+                    step=(idx + 1) * res_plan.draft_steps,
+                    total_steps=total_steps,
+                    message=f"Completed draft {idx + 1}/{len(seeds)}",
+                )
+
+            session_path = session_dir / "session.json"
+            session_data = {
+                "session_id": session_id,
+                "draft_job_id": job_id,
+                "mode": req.mode,
+                "prompt": req.prompt,
+                "wrapped_prompt": wrapped_prompt,
+                "doc_w": req.doc_w,
+                "doc_h": req.doc_h,
+                "anchor_bbox": anchor_bbox,
+                "local_crop_path": req.local_crop_path,
+                "local_mask_path": req.local_mask_path,
+                "global_overview_path": str(session_dir / "global_overview.png")
+                if (session_dir / "global_overview.png").is_file()
+                else req.global_overview_path,
+                "ref_images": [str(p) for p in ref_images],
+                "model_preset_id": preset.id,
+                "upscaler_preset_id": req.upscaler_preset_id
+                or self.settings.default_upscaler_preset,
+                "preserve_rgba": effective_preserve_rgba,
+                "spatial_hint": spatial_hint,
+                "plan": res_plan.model_dump(),
+                "candidates": [c.model_dump() for c in candidates],
+                "created_at": time.time(),
+            }
+            session_path.write_text(
+                json.dumps(session_data, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+            response = DraftResponse(
+                job_id=job_id,
+                session_id=session_id,
+                status="completed",
+                mode=req.mode,
+                candidates=candidates,
+                plan=res_plan.model_dump(),
+                spatial_hint=spatial_hint,
+                preserve_rgba=effective_preserve_rgba,
+                anchor_bbox=anchor_bbox,
+                session_path=str(session_path),
+            )
+            self._update_job(
+                job_id,
+                status="completed",
+                step=total_steps,
+                total_steps=total_steps,
+                message="Drafts ready",
+                result=response.model_dump(),
+            )
+            return response
+
+        except JobCancelledError as exc:
+            self._update_job(job_id, status="cancelled", message=str(exc), error=str(exc))
+            raise
+        except RuntimeError as exc:
+            if self._is_cancelled(job_id) or "was cancelled" in str(exc).lower():
+                cancel_exc = JobCancelledError(str(exc))
+                self._update_job(
+                    job_id, status="cancelled", message=str(cancel_exc), error=str(cancel_exc)
+                )
+                raise cancel_exc from exc
+            self._update_job(job_id, status="failed", message=str(exc), error=str(exc))
+            raise
+        except Exception as exc:
+            self._update_job(job_id, status="failed", message=str(exc), error=str(exc))
+            raise
+
+    def run_final(self, req: FinalRequest) -> FinalResponse:
+        """Execute Stage 2: seed-locked full-quality render, upscale if Zone 3, and composite."""
+        session_dir = self.settings.work_dir / req.session_id
+        session_path = session_dir / "session.json"
+        if not session_path.is_file():
+            raise NotFoundError(f"Session not found: {req.session_id}")
+
+        session_data = json.loads(session_path.read_text(encoding="utf-8"))
+        job_id = self._create_job("final", session_id=req.session_id)
+        final_dir = session_dir / "final"
+        final_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            self._update_job(job_id, status="running", message="Preparing full-quality render")
+            _, profile = self._get_hardware_and_profile()
+            preset = self._get_model_preset(session_data.get("model_preset_id"))
+            res_plan = ResolutionPlan.model_validate(session_data["plan"])
+
+            mode = str(session_data.get("mode", "generative_fill"))
+            spatial_hint = str(session_data.get("spatial_hint", ""))
+            preserve_rgba = (
+                bool(req.preserve_rgba_override)
+                if req.preserve_rgba_override is not None
+                else bool(session_data.get("preserve_rgba", False))
+            )
+            preserve_rgba = bool(preserve_rgba and preset.supports_rgba)
+
+            if req.prompt_override:
+                wrapped_prompt = wrap_prompt_with_context(
+                    prompt=req.prompt_override,
+                    spatial_hint=spatial_hint,
+                    preserve_rgba=preserve_rgba,
+                    rgba_prefix=preset.rgba_prefix,
+                    rgba_suffix=preset.rgba_suffix,
+                    mode=mode,
+                )
+            else:
+                wrapped_prompt = str(session_data.get("wrapped_prompt") or session_data.get("prompt", ""))
+
+            ref_images = [
+                Path(p) for p in session_data.get("ref_images", []) if Path(p).is_file()
+            ]
+            local_crop_str = session_data.get("local_crop_path")
+            local_mask_str = session_data.get("local_mask_path")
+            local_crop_path = Path(local_crop_str) if local_crop_str else None
+            local_mask_path = Path(local_mask_str) if local_mask_str else None
+            anchor_bbox = session_data.get("anchor_bbox")
+
+            init_image: Path | None = None
+            strength: float | None = None
+            if req.strict_layout_lock:
+                for cand in session_data.get("candidates", []):
+                    if int(cand.get("seed", -1)) == int(req.seed):
+                        cand_path = Path(cand["preview_path"])
+                        if cand_path.is_file():
+                            init_image = cand_path
+                            strength = req.layout_lock_strength
+                        break
+
+            final_steps = req.final_steps or res_plan.final_steps
+            raw_out = final_dir / f"raw_seed_{req.seed}.png"
+            gen_req = GenerationRequest(
+                prompt=wrapped_prompt,
+                width=res_plan.final_w,
+                height=res_plan.final_h,
+                steps=final_steps,
+                seed=req.seed,
+                ref_images=ref_images,
+                output_path=raw_out,
+                preserve_rgba=preserve_rgba,
+                is_draft=False,
+                init_image=init_image,
+                mask_image=local_mask_path if (local_mask_path and local_mask_path.is_file() and req.strict_layout_lock) else None,
+                strength=strength,
+            )
+
+            self._update_job(
+                job_id,
+                step=0,
+                total_steps=final_steps,
+                message="Rendering seed-locked final image",
+            )
+
+            def _on_progress(step: int, total: int, msg: str) -> None:
+                self._update_job(
+                    job_id,
+                    step=max(0, step),
+                    total_steps=max(1, total),
+                    message=msg,
+                )
+
+            raw_result_path = Path(
+                self.runner.run_generation(
+                    job_id, gen_req, preset, profile, on_progress=_on_progress
+                )
+            )
+            if self._is_cancelled(job_id):
+                raise JobCancelledError(f"Job {job_id} was cancelled")
+
+            # Determine exact target crop pixel dimensions for integer-anchored return.
+            orig_rgba = None
+            if local_crop_path is not None and local_crop_path.is_file():
+                orig_rgba = load_rgba(local_crop_path)
+                target_h, target_w = orig_rgba.shape[:2]
+            elif anchor_bbox and len(anchor_bbox) == 4:
+                target_w = int(anchor_bbox[2]) - int(anchor_bbox[0])
+                target_h = int(anchor_bbox[3]) - int(anchor_bbox[1])
+            else:
+                target_w = res_plan.crop_w
+                target_h = res_plan.crop_h
+
+            gen_rgba = load_rgba(raw_result_path)
+            upscaled = False
+            if res_plan.needs_upscale:
+                upscaler = self._get_upscaler_preset(
+                    req.upscaler_preset_id or session_data.get("upscaler_preset_id")
+                )
+                self._update_job(
+                    job_id,
+                    step=final_steps,
+                    total_steps=final_steps,
+                    message=f"Upscaling with {upscaler.id} (alpha-safe tiled)",
+                )
+
+                def _upscale_cb(in_path: Path, out_path: Path) -> Path:
+                    return Path(
+                        self.runner.run_upscale(job_id, in_path, out_path, upscaler, profile)
+                    )
+
+                gen_rgba = alpha_safe_upscale(
+                    img_rgba=gen_rgba,
+                    target_w=target_w,
+                    target_h=target_h,
+                    upscale_rgb_fn=_upscale_cb,
+                    temp_dir=final_dir / "upscale_tmp",
+                )
+                upscaled = True
+
+            composite_applied = False
+            if (
+                orig_rgba is not None
+                and local_mask_path is not None
+                and local_mask_path.is_file()
+            ):
+                self._update_job(
+                    job_id,
+                    step=final_steps,
+                    total_steps=final_steps,
+                    message="Applying 5-layer zero-bleed composite",
+                )
+                final_rgba = composite_zero_bleed(
+                    original_rgba=orig_rgba,
+                    generated_rgba=gen_rgba,
+                    mask_alpha=local_mask_path,
+                    crop_w=target_w,
+                    crop_h=target_h,
+                    feather_px=req.feather_px,
+                    edge_blend=req.edge_blend,
+                    ring_px=req.ring_px,
+                    color_match_strength=req.color_match_strength,
+                    grain_match=req.grain_match,
+                    grain_strength=req.grain_strength,
+                    lock_original_alpha=req.lock_original_alpha,
+                    seed=req.seed,
+                )
+                composite_applied = True
+            else:
+                final_rgba = exact_fit_rgba(gen_rgba, target_w, target_h)
+
+            final_out = final_dir / f"final_seed_{req.seed}.png"
+            save_rgba(final_rgba, final_out)
+
+            response = FinalResponse(
+                job_id=job_id,
+                session_id=req.session_id,
+                status="completed",
+                seed=req.seed,
+                output_path=str(final_out),
+                width=int(final_rgba.shape[1]),
+                height=int(final_rgba.shape[0]),
+                anchor_bbox=anchor_bbox,
+                upscaled=upscaled,
+                preserve_rgba=preserve_rgba,
+                plan=res_plan.model_dump(),
+                composite_applied=composite_applied,
+            )
+            self._update_job(
+                job_id,
+                status="completed",
+                step=final_steps,
+                total_steps=final_steps,
+                message="Final image ready",
+                result=response.model_dump(),
+            )
+            return response
+
+        except JobCancelledError as exc:
+            self._update_job(job_id, status="cancelled", message=str(exc), error=str(exc))
+            raise
+        except RuntimeError as exc:
+            if self._is_cancelled(job_id) or "was cancelled" in str(exc).lower():
+                cancel_exc = JobCancelledError(str(exc))
+                self._update_job(
+                    job_id, status="cancelled", message=str(cancel_exc), error=str(cancel_exc)
+                )
+                raise cancel_exc from exc
+            self._update_job(job_id, status="failed", message=str(exc), error=str(exc))
+            raise
+        except Exception as exc:
+            self._update_job(job_id, status="failed", message=str(exc), error=str(exc))
+            raise
+
+    def get_job(self, job_id: str) -> JobStatusResponse:
+        """Return live or completed status record for `job_id`."""
+        with self._lock:
+            record = self._jobs.get(job_id)
+            if record is None:
+                raise NotFoundError(f"Job not found: {job_id}")
+            return JobStatusResponse.model_validate(record)
+
+    def cancel_job(self, job_id: str) -> CancelJobResponse:
+        """Request cancellation of a running or queued job."""
+        with self._lock:
+            record = self._jobs.get(job_id)
+            if record is None:
+                raise NotFoundError(f"Job not found: {job_id}")
+            self._cancelled_jobs.add(job_id)
+
+        runner_cancelled = False
+        try:
+            runner_cancelled = bool(self.runner.cancel(job_id))
+        except Exception:
+            logger.debug("Runner cancel failed for %s", job_id)
+
+        with self._lock:
+            current_status = self._jobs[job_id]["status"]
+        if current_status in ("queued", "running"):
+            self._update_job(job_id, status="cancelled", message="Cancelled by user")
+            current_status = "cancelled"
+
+        return CancelJobResponse(
+            job_id=job_id,
+            cancelled=bool(runner_cancelled or current_status == "cancelled"),
+            status=current_status,
+        )
+
+    def free_vram(self) -> FreeVramResponse:
+        """Release cached model weights / VRAM held by the underlying engine."""
+        freed = bool(self.runner.free_vram())
+        return FreeVramResponse(
+            freed=freed,
+            message="VRAM released" if freed else "No active VRAM reservation to release",
+        )
+
+    def dispatch_action(self, action: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """Dispatch a File-Queue IPC action through the exact same service layer as HTTP."""
+        normalized = action.strip().lower().lstrip("/")
+        try:
+            if normalized == "health":
+                return 200, self.health().model_dump()
+            if normalized == "status":
+                return 200, self.status().model_dump()
+            if normalized == "presets":
+                return 200, self.presets().model_dump()
+            if normalized == "plan":
+                return 200, self.plan(PlanRequest.model_validate(payload)).model_dump()
+            if normalized in ("draft", "jobs/draft"):
+                return 200, self.run_draft(DraftRequest.model_validate(payload)).model_dump()
+            if normalized in ("final", "jobs/final"):
+                return 200, self.run_final(FinalRequest.model_validate(payload)).model_dump()
+            if normalized in ("job_status", "jobs/status", "job"):
+                job_id = str(payload.get("job_id") or "")
+                if not job_id:
+                    return 400, ErrorResponse(
+                        error="missing_job_id", detail="Field 'job_id' is required", status_code=400
+                    ).model_dump()
+                return 200, self.get_job(job_id).model_dump()
+            if normalized in ("cancel", "jobs/cancel"):
+                job_id = str(payload.get("job_id") or "")
+                if not job_id:
+                    return 400, ErrorResponse(
+                        error="missing_job_id", detail="Field 'job_id' is required", status_code=400
+                    ).model_dump()
+                return 200, self.cancel_job(job_id).model_dump()
+            if normalized in ("free_vram", "vram/free"):
+                return 200, self.free_vram().model_dump()
+            return 404, ErrorResponse(
+                error="unknown_action",
+                detail=f"Unsupported IPC action: {action}",
+                status_code=404,
+            ).model_dump()
+        except ValidationError as exc:
+            return 422, ErrorResponse(
+                error="validation_error",
+                detail=str(exc),
+                status_code=422,
+            ).model_dump()
+        except NotFoundError as exc:
+            return 404, ErrorResponse(
+                error="not_found",
+                detail=str(exc),
+                status_code=404,
+            ).model_dump()
+        except JobCancelledError as exc:
+            return 409, ErrorResponse(
+                error="job_cancelled",
+                detail=str(exc),
+                status_code=409,
+            ).model_dump()
+        except Exception as exc:
+            logger.exception("IPC action '%s' failed", action)
+            return 500, ErrorResponse(
+                error="internal_error",
+                detail=str(exc),
+                status_code=500,
+            ).model_dump()
+
+
+def create_app(
+    settings: AppSettings | None = None,
+    runner: SDRunner | Any | None = None,
+    start_ipc: bool = True,
+) -> FastAPI:
+    """Create and configure the FastAPI backend application."""
+    resolved_settings = settings or get_settings()
+    service = BackendService(settings=resolved_settings, runner=runner)
+    ipc_watcher = FileIPCWatcher(
+        ipc_dir=resolved_settings.ipc_dir,
+        dispatcher=service.dispatch_action,
+    )
+    service.attach_ipc_watcher(ipc_watcher)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        resolved_settings.work_dir.mkdir(parents=True, exist_ok=True)
+        resolved_settings.ipc_dir.mkdir(parents=True, exist_ok=True)
+        if start_ipc:
+            ipc_watcher.start()
+        try:
+            yield
+        finally:
+            if start_ipc:
+                ipc_watcher.stop()
+
+    application = FastAPI(
+        title="Qwen Image Local Backend",
+        version=APP_VERSION,
+        lifespan=lifespan,
+    )
+    application.state.settings = resolved_settings
+    application.state.service = service
+    application.state.ipc_watcher = ipc_watcher
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origin_regex=r"^(https?://(localhost|127\.0\.0\.1)(:\d+)?|null)$",
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["*"],
+    )
+
+    def _http_error(status_code: int, code: str, detail: str) -> HTTPException:
+        return HTTPException(
+            status_code=status_code,
+            detail=ErrorResponse(error=code, detail=detail, status_code=status_code).model_dump(),
+        )
+
+    @application.exception_handler(NotFoundError)
+    async def _handle_not_found(_request: Any, exc: NotFoundError) -> JSONResponse:
+        body = ErrorResponse(error="not_found", detail=str(exc), status_code=404)
+        return JSONResponse(status_code=404, content=body.model_dump())
+
+    @application.get("/health", response_model=HealthResponse)
+    def get_health() -> HealthResponse:
+        return service.health()
+
+    @application.get("/status", response_model=StatusResponse)
+    def get_status() -> StatusResponse:
+        return service.status()
+
+    @application.get("/presets", response_model=PresetsResponse)
+    def get_presets() -> PresetsResponse:
+        return service.presets()
+
+    @application.post("/plan", response_model=PlanResponse)
+    def post_plan(req: PlanRequest) -> PlanResponse:
+        return service.plan(req)
+
+    @application.post("/jobs/draft", response_model=DraftResponse)
+    def post_draft(req: DraftRequest) -> DraftResponse:
+        try:
+            return service.run_draft(req)
+        except JobCancelledError as exc:
+            raise _http_error(409, "job_cancelled", str(exc)) from exc
+
+    @application.post("/jobs/final", response_model=FinalResponse)
+    def post_final(req: FinalRequest) -> FinalResponse:
+        try:
+            return service.run_final(req)
+        except JobCancelledError as exc:
+            raise _http_error(409, "job_cancelled", str(exc)) from exc
+
+    @application.get("/jobs/{job_id}", response_model=JobStatusResponse)
+    def get_job(job_id: str) -> JobStatusResponse:
+        return service.get_job(job_id)
+
+    @application.post("/jobs/{job_id}/cancel", response_model=CancelJobResponse)
+    def post_cancel(job_id: str) -> CancelJobResponse:
+        return service.cancel_job(job_id)
+
+    @application.post("/vram/free", response_model=FreeVramResponse)
+    def post_free_vram() -> FreeVramResponse:
+        return service.free_vram()
+
+    return application
+
+
+app = create_app(start_ipc=True)
