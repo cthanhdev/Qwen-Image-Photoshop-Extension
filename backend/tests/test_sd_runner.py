@@ -75,6 +75,8 @@ def test_build_cli_command_includes_rgba_refs_sigmas_and_profile_flags(tmp_path:
     assert "--offload-to-cpu" in cmd
     assert "--clip-on-cpu" in cmd
     assert "--vae-tiling" in cmd
+    assert "--vae-tile-size" in cmd
+    assert cmd[cmd.index("--vae-tile-size") + 1] == "512"
     assert "--model-args" in cmd
     assert "qwen_image_2_1_prefix_cache_type=f16" in cmd
     assert "-o" in cmd
@@ -109,6 +111,25 @@ def test_build_cli_command_uses_draft_sigmas_and_no_double_rgba_wrap(tmp_path: P
     assert prompt_text.count(preset.rgba_suffix.strip()) == 1
     assert "--clip-on-cpu" not in cmd
     assert "--offload-to-cpu" not in cmd
+
+
+def test_smart_vae_tiling_disabled_at_or_below_640(tmp_path: Path) -> None:
+    runner, registry = _make_runner(tmp_path)
+    preset = registry.get_model("qwen-image-2.1-turbo-q4km")
+    profile = resolve_profile("ultra_low")
+    req = GenerationRequest(
+        prompt="studio lamp",
+        width=544,
+        height=480,
+        steps=8,
+        seed=5,
+        ref_images=[],
+        output_path=tmp_path / "small.png",
+        is_draft=True,
+    )
+    cmd = runner.build_cli_command(req, preset, profile)
+    assert "--vae-tiling" not in cmd
+    assert "--vae-tile-size" not in cmd
 
 
 def test_build_upscale_command(tmp_path: Path) -> None:

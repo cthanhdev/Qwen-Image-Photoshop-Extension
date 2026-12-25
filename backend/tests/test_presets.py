@@ -28,7 +28,9 @@ def test_bundled_model_presets_match_qwen_turbo_spec() -> None:
     for preset_id in ("qwen-image-2.1-turbo-q4km", "qwen-image-2.1-turbo-q3kxl"):
         preset = registry.get_model(preset_id)
         assert preset.sigmas == expected_sigmas
+        assert preset.draft_sigmas == expected_sigmas
         assert preset.steps == 8
+        assert preset.draft_steps == 8
         assert preset.cfg_scale == 1.0
         assert preset.sampler == "euler"
         assert preset.supports_rgba is True

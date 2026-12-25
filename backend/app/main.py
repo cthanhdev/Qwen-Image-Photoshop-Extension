@@ -365,12 +365,21 @@ class BackendService:
             preset = self._get_model_preset(req.model_preset_id)
 
             anchor_bbox: list[int] | None = req.bbox.as_list() if req.bbox else None
-            if req.bbox is not None:
+            selection_bbox_list: list[int] | None = (
+                req.selection_bbox.as_list() if req.selection_bbox else None
+            )
+            if req.selection_bbox is not None:
+                mask_w = req.selection_bbox.width
+                mask_h = req.selection_bbox.height
+                hint_bbox = req.selection_bbox
+            elif req.bbox is not None:
                 mask_w = req.bbox.width
                 mask_h = req.bbox.height
+                hint_bbox = req.bbox
             else:
                 mask_w = req.width or req.doc_w
                 mask_h = req.height or req.doc_h
+                hint_bbox = None
 
             res_plan = plan_resolution(
                 mask_w=mask_w,
@@ -385,7 +394,7 @@ class BackendService:
             )
 
             spatial_hint = (
-                compute_spatial_hint(req.bbox, req.doc_w, req.doc_h) if req.bbox else ""
+                compute_spatial_hint(hint_bbox, req.doc_w, req.doc_h) if hint_bbox else ""
             )
             _, preserve_rgba = self._detect_preserve_rgba(
                 mode=req.mode,
@@ -394,13 +403,10 @@ class BackendService:
             )
             effective_preserve_rgba = bool(preserve_rgba and preset.supports_rgba)
 
-            ref_images: list[Path] = []
-            if req.local_crop_path:
-                crop_path = Path(req.local_crop_path)
-                if not crop_path.is_file():
-                    raise NotFoundError(f"local_crop_path not found: {crop_path}")
-                ref_images.append(crop_path)
+            if req.local_crop_path and not Path(req.local_crop_path).is_file():
+                raise NotFoundError(f"local_crop_path not found: {req.local_crop_path}")
 
+            overview_clean: Path | None = None
             if req.global_overview_path and not res_plan.skip_global_overview:
                 overview_src = Path(req.global_overview_path)
                 if overview_src.is_file():
@@ -408,12 +414,12 @@ class BackendService:
                     prepare_global_overview(
                         overview_src, max_dim=512, output_path=overview_clean
                     )
-                    ref_images.append(overview_clean)
 
+            extra_refs: list[Path] = []
             for extra_ref in req.ref_image_paths:
                 extra_path = Path(extra_ref)
                 if extra_path.is_file():
-                    ref_images.append(extra_path)
+                    extra_refs.append(extra_path)
 
             masked_mode = req.mode in (
                 "generative_fill",
@@ -422,9 +428,11 @@ class BackendService:
             )
             draft_init_path: Path | None = None
             draft_mask_path: Path | None = None
+            draft_masked_ref_path: Path | None = None
             draft_strength: float | None = None
-            has_mask_ref = False
-            draft_ref_images: list[Path] = list(ref_images)
+            has_masked_hole_ref = False
+            draft_ref_images: list[Path] = []
+
             if (
                 masked_mode
                 and req.local_crop_path
@@ -432,17 +440,28 @@ class BackendService:
                 and Path(req.local_crop_path).is_file()
                 and Path(req.local_mask_path).is_file()
             ):
-                draft_init_path, draft_mask_path = prepare_inpaint_mask_and_init(
-                    local_crop_path=Path(req.local_crop_path),
-                    local_mask_path=Path(req.local_mask_path),
-                    target_w=res_plan.draft_w,
-                    target_h=res_plan.draft_h,
-                    out_dir=session_dir / "conditioning",
-                    prefix="draft",
+                draft_init_path, draft_mask_path, draft_masked_ref_path = (
+                    prepare_inpaint_mask_and_init(
+                        local_crop_path=Path(req.local_crop_path),
+                        local_mask_path=Path(req.local_mask_path),
+                        target_w=res_plan.draft_w,
+                        target_h=res_plan.draft_h,
+                        out_dir=session_dir / "conditioning",
+                        prefix="draft",
+                    )
                 )
-                draft_ref_images.append(draft_mask_path)
+                draft_ref_images.append(draft_masked_ref_path)
+                if overview_clean is not None:
+                    draft_ref_images.append(overview_clean)
+                draft_ref_images.extend(extra_refs)
                 draft_strength = 1.0
-                has_mask_ref = True
+                has_masked_hole_ref = True
+            else:
+                if req.local_crop_path and Path(req.local_crop_path).is_file():
+                    draft_ref_images.append(Path(req.local_crop_path))
+                if overview_clean is not None:
+                    draft_ref_images.append(overview_clean)
+                draft_ref_images.extend(extra_refs)
 
             wrapped_prompt = wrap_prompt_with_context(
                 prompt=req.prompt,
@@ -451,7 +470,9 @@ class BackendService:
                 rgba_prefix=preset.rgba_prefix,
                 rgba_suffix=preset.rgba_suffix,
                 mode=req.mode,
-                has_mask_ref=has_mask_ref,
+                has_masked_hole_ref=has_masked_hole_ref,
+                has_overview_ref=bool(overview_clean is not None),
+                extra_ref_count=len(extra_refs),
             )
 
             seeds = self._allocate_seeds(req.seeds, req.num_candidates)
@@ -531,13 +552,17 @@ class BackendService:
                 "doc_w": req.doc_w,
                 "doc_h": req.doc_h,
                 "anchor_bbox": anchor_bbox,
+                "selection_bbox": selection_bbox_list,
                 "local_crop_path": req.local_crop_path,
                 "local_mask_path": req.local_mask_path,
-                "global_overview_path": str(session_dir / "global_overview.png")
-                if (session_dir / "global_overview.png").is_file()
-                else req.global_overview_path,
-                "ref_images": [str(p) for p in ref_images],
-                "has_mask_ref": has_mask_ref,
+                "global_overview_path": str(overview_clean)
+                if overview_clean is not None and overview_clean.is_file()
+                else None,
+                "ref_images": [str(p) for p in draft_ref_images],
+                "extra_ref_images": [str(p) for p in extra_refs],
+                "has_overview_ref": bool(overview_clean is not None),
+                "has_masked_hole_ref": has_masked_hole_ref,
+                "has_mask_ref": has_masked_hole_ref,
                 "model_preset_id": preset.id,
                 "upscaler_preset_id": req.upscaler_preset_id
                 or self.settings.default_upscaler_preset,
@@ -629,58 +654,74 @@ class BackendService:
             )
             preserve_rgba = bool(preserve_rgba and preset.supports_rgba)
 
-            if req.prompt_override:
-                wrapped_prompt = wrap_prompt_with_context(
-                    prompt=req.prompt_override,
-                    spatial_hint=spatial_hint,
-                    preserve_rgba=preserve_rgba,
-                    rgba_prefix=preset.rgba_prefix,
-                    rgba_suffix=preset.rgba_suffix,
-                    mode=mode,
-                )
-            else:
-                wrapped_prompt = str(session_data.get("wrapped_prompt") or session_data.get("prompt", ""))
-
-            ref_images = [
-                Path(p) for p in session_data.get("ref_images", []) if Path(p).is_file()
-            ]
             local_crop_str = session_data.get("local_crop_path")
             local_mask_str = session_data.get("local_mask_path")
+            overview_str = session_data.get("global_overview_path")
             local_crop_path = Path(local_crop_str) if local_crop_str else None
             local_mask_path = Path(local_mask_str) if local_mask_str else None
+            overview_path = Path(overview_str) if overview_str else None
             anchor_bbox = session_data.get("anchor_bbox")
+
+            if "extra_ref_images" in session_data:
+                extra_ref_images = [
+                    Path(p) for p in session_data.get("extra_ref_images", []) if Path(p).is_file()
+                ]
+            else:
+                skip_names = {"_mask_l.png", "_ref_masked.png"}
+                extra_ref_images = [
+                    Path(p)
+                    for p in session_data.get("ref_images", [])
+                    if Path(p).is_file()
+                    and p not in (local_crop_str, overview_str)
+                    and not any(p.endswith(suffix) for suffix in skip_names)
+                ]
 
             masked_mode = mode in (
                 "generative_fill",
                 "generative_expand",
                 "multi_reference",
             )
-            has_mask_ref = bool(
+            has_masked_hole_ref = bool(
                 masked_mode
                 and local_crop_path is not None
                 and local_mask_path is not None
                 and local_crop_path.is_file()
                 and local_mask_path.is_file()
             )
+            use_overview_ref = bool(
+                overview_path is not None
+                and overview_path.is_file()
+                and not res_plan.skip_global_overview
+                and session_data.get("has_overview_ref", True)
+            )
 
-            final_ref_images: list[Path] = [
-                p for p in ref_images if not p.name.endswith("_mask_l.png")
-            ]
+            final_ref_images: list[Path] = []
             final_init_path: Path | None = None
             final_mask_path: Path | None = None
             strength: float | None = None
 
-            if has_mask_ref and local_crop_path is not None and local_mask_path is not None:
-                final_init_path, final_mask_path = prepare_inpaint_mask_and_init(
-                    local_crop_path=local_crop_path,
-                    local_mask_path=local_mask_path,
-                    target_w=res_plan.final_w,
-                    target_h=res_plan.final_h,
-                    out_dir=final_dir / "conditioning",
-                    prefix=f"final_seed_{req.seed}",
+            if has_masked_hole_ref and local_crop_path is not None and local_mask_path is not None:
+                final_init_path, final_mask_path, final_masked_ref_path = (
+                    prepare_inpaint_mask_and_init(
+                        local_crop_path=local_crop_path,
+                        local_mask_path=local_mask_path,
+                        target_w=res_plan.final_w,
+                        target_h=res_plan.final_h,
+                        out_dir=final_dir / "conditioning",
+                        prefix=f"final_seed_{req.seed}",
+                    )
                 )
-                final_ref_images.append(final_mask_path)
+                final_ref_images.append(final_masked_ref_path)
+                if use_overview_ref and overview_path is not None:
+                    final_ref_images.append(overview_path)
+                final_ref_images.extend(extra_ref_images)
                 strength = 1.0
+            else:
+                if local_crop_path is not None and local_crop_path.is_file():
+                    final_ref_images.append(local_crop_path)
+                if use_overview_ref and overview_path is not None:
+                    final_ref_images.append(overview_path)
+                final_ref_images.extend(extra_ref_images)
 
             init_image: Path | None = final_init_path
             if req.strict_layout_lock:
@@ -692,7 +733,7 @@ class BackendService:
                             strength = req.layout_lock_strength
                         break
 
-            if req.prompt_override:
+            if req.prompt_override is not None:
                 wrapped_prompt = wrap_prompt_with_context(
                     prompt=req.prompt_override,
                     spatial_hint=spatial_hint,
@@ -700,8 +741,12 @@ class BackendService:
                     rgba_prefix=preset.rgba_prefix,
                     rgba_suffix=preset.rgba_suffix,
                     mode=mode,
-                    has_mask_ref=has_mask_ref,
+                    has_masked_hole_ref=has_masked_hole_ref,
+                    has_overview_ref=use_overview_ref,
+                    extra_ref_count=len(extra_ref_images),
                 )
+            else:
+                wrapped_prompt = str(session_data.get("wrapped_prompt") or session_data.get("prompt", ""))
 
             final_steps = req.final_steps or res_plan.final_steps
             raw_out = final_dir / f"raw_seed_{req.seed}.png"

@@ -23,6 +23,7 @@ from backend.app.image_pipeline import (
     dilate_rgb_into_transparent,
     exact_fit_rgba,
     has_transparency,
+    is_remove_intent,
     match_luminance_grain,
     normalize_bbox,
     prepare_global_overview,
@@ -369,7 +370,7 @@ def test_arbitrary_weird_mask_shapes_zero_bleed_and_holes() -> None:
 
 
 def test_prepare_inpaint_mask_and_init_preserves_shape_and_format(tmp_path: Path) -> None:
-    """Verify init image is 32-bit RGBA and mask is 8-bit grayscale preserving holes."""
+    """Verify init image is RGBA, mask is grayscale, and masked ref paints solid gray hole."""
     crop = np.full((240, 240, 4), [100, 120, 140, 255], dtype=np.uint8)
     mask = _make_donut_mask(240, 240)
     crop_path = tmp_path / "crop.png"
@@ -377,24 +378,57 @@ def test_prepare_inpaint_mask_and_init_preserves_shape_and_format(tmp_path: Path
     Image.fromarray(crop, mode="RGBA").save(crop_path)
     Image.fromarray(mask, mode="L").save(mask_path)
 
-    init_out, mask_out = prepare_inpaint_mask_and_init(
+    init_out, mask_out, ref_masked_out = prepare_inpaint_mask_and_init(
         crop_path, mask_path, 512, 512, tmp_path / "cond", prefix="donut"
     )
-    with Image.open(init_out) as init_img, Image.open(mask_out) as mask_img:
+    with (
+        Image.open(init_out) as init_img,
+        Image.open(mask_out) as mask_img,
+        Image.open(ref_masked_out) as ref_img,
+    ):
         assert init_img.mode == "RGBA"
         assert init_img.size == (512, 512)
         assert mask_img.mode == "L"
         assert mask_img.size == (512, 512)
+        assert ref_img.mode == "RGBA"
+        assert ref_img.size == (512, 512)
         m = np.array(mask_img)
+        ref = np.array(ref_img)
         assert int(m[256, 256]) == 0
         assert int(m[256, 120]) == 255
+        # Masked ring MUST be neutral solid gray (128,128,128,255); center hole MUST stay original.
+        assert tuple(int(v) for v in ref[256, 120]) == (128, 128, 128, 255)
+        assert tuple(int(v) for v in ref[256, 256]) == (100, 120, 140, 255)
 
 
-def test_wrap_prompt_includes_mask_guidance_when_enabled() -> None:
-    wrapped = wrap_prompt_with_context(
-        "glowing coral",
-        spatial_hint="center",
-        has_mask_ref=True,
+def test_is_remove_intent_and_wrap_prompt_explicit_image_roles() -> None:
+    assert is_remove_intent("") is True
+    assert is_remove_intent("   ") is True
+    assert is_remove_intent("remove") is True
+    assert is_remove_intent("Remove object!") is True
+    assert is_remove_intent("xóa vật thể") is True
+    assert is_remove_intent("add a glowing lantern") is False
+
+    remove_wrapped = wrap_prompt_with_context(
+        "",
+        spatial_hint="upper-left",
+        has_masked_hole_ref=True,
+        has_overview_ref=True,
         mode="generative_fill",
     )
-    assert "WHITE" in wrapped and "BLACK" in wrapped
+    assert "Edit <image1> only" in remove_wrapped
+    assert "solid gray masked region" in remove_wrapped
+    assert "Use <image2> strictly" in remove_wrapped
+    assert "do not copy unrelated" in remove_wrapped
+
+    fill_wrapped = wrap_prompt_with_context(
+        "glowing red lantern",
+        spatial_hint="center",
+        has_masked_hole_ref=True,
+        has_overview_ref=True,
+        extra_ref_count=2,
+        mode="generative_fill",
+    )
+    assert "inside the solid gray masked region, glowing red lantern" in fill_wrapped
+    assert "<image2>" in fill_wrapped
+    assert "<image3> through <image4>" in fill_wrapped

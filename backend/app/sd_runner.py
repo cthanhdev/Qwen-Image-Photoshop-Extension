@@ -110,17 +110,22 @@ class SDRunner:
         if req.strength is not None:
             cmd.extend(["--strength", str(req.strength)])
 
-        flags: list[str] = list(profile.sd_flags)
+        enable_vae_tiling = bool(profile.vae_tiling and max(req.width, req.height) > 640)
+        flags: list[str] = [
+            f for f in profile.sd_flags if enable_vae_tiling or f != "--vae-tiling"
+        ]
         flag_checks = (
             (profile.diffusion_fa, "--diffusion-fa"),
             (profile.offload_to_cpu, "--offload-to-cpu"),
             (profile.clip_on_cpu, "--clip-on-cpu"),
             (profile.vae_on_cpu, "--vae-on-cpu"),
-            (profile.vae_tiling, "--vae-tiling"),
+            (enable_vae_tiling, "--vae-tiling"),
         )
         for enabled, flag in flag_checks:
             if enabled and flag not in flags:
                 flags.append(flag)
+        if enable_vae_tiling and "--vae-tile-size" not in flags:
+            flags.extend(["--vae-tile-size", "512"])
         cmd.extend(flags)
 
         if profile.prefix_cache_type:

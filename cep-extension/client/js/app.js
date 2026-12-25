@@ -11,6 +11,20 @@
         multi_reference: "Multi-Ref Fill",
         text_to_image: "Generate Image"
     };
+    var QUICK_PROMPTS = {
+        remove: "",
+        clean_bg: "clean uncluttered background seamlessly matching the surrounding scene",
+        soft_bokeh: "soft out-of-focus bokeh background matching ambient lighting",
+        fix_light: "balanced natural lighting matching the surrounding environment, smooth shadows",
+        magic_glow: "soft subtle glowing light particles blending naturally with the scene"
+    };
+    var QUICK_CHIP_IDS = {
+        remove: "quickPromptRemove",
+        clean_bg: "quickPromptCleanBg",
+        soft_bokeh: "quickPromptBokeh",
+        fix_light: "quickPromptLight",
+        magic_glow: "quickPromptAura"
+    };
     var STYLE_PROMPTS = {
         match: "",
         cosplay_photo: "photorealistic cosplay photography, crisp DSLR studio lighting, natural skin texture, authentic fabric detail, seamless camera depth of field",
@@ -46,7 +60,11 @@
         variationCount: 0,
         variationIndex: 0,
         statusData: null,
-        pollTimer: null
+        pollTimer: null,
+        lightboxItems: [],
+        lightboxIndex: 0,
+        lightboxIsDraft: false,
+        lightboxZoomed: false
     };
 
     function el(id) {
@@ -142,41 +160,11 @@
             return;
         }
         badge.textContent = mode;
-        removeClass(badge, "pill-muted");
-        removeClass(badge, "pill-warn");
-        if (mode === "File-IPC") {
-            addClass(badge, "pill-warn");
-        } else {
-            addClass(badge, "pill-muted");
-        }
     }
 
     function setProgressStage(stageName, pct, message) {
         var wrap = el("progressWrap");
         removeClass(wrap, "hidden");
-
-        var targetIdx = -1;
-        var i;
-        for (i = 0; i < STAGES.length; i++) {
-            if (STAGES[i].toLowerCase() === String(stageName || "").toLowerCase()) {
-                targetIdx = i;
-                break;
-            }
-        }
-        for (i = 0; i < STAGES.length; i++) {
-            var pill = el("stage" + STAGES[i]);
-            if (!pill) {
-                continue;
-            }
-            removeClass(pill, "stage-active");
-            removeClass(pill, "stage-done");
-            if (targetIdx >= 0 && i < targetIdx) {
-                addClass(pill, "stage-done");
-            } else if (i === targetIdx) {
-                addClass(pill, "stage-active");
-            }
-        }
-
         var clamped = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
         el("progressBarFill").style.width = String(clamped) + "%";
         setText("progressMessage", message || stageName || "Working...");
@@ -184,6 +172,16 @@
 
     function hideProgress() {
         addClass(el("progressWrap"), "hidden");
+    }
+
+    function getPrimaryActionLabel() {
+        var mode = getActiveMode();
+        var promptNode = el("promptInput");
+        var trimmed = promptNode ? promptNode.value.replace(/^\s+|\s+$/g, "") : "";
+        if (!trimmed && (mode === "generative_fill" || mode === "multi_reference")) {
+            return "Remove Object";
+        }
+        return MODE_LABELS[mode] || "Generative Fill";
     }
 
     function setRunning(isRunning) {
@@ -196,7 +194,7 @@
             renderFinalBtn.disabled = true;
         } else {
             removeClass(primaryBtn, "btn-cancel-mode");
-            primaryBtn.textContent = MODE_LABELS[getActiveMode()] || "Generative Fill";
+            primaryBtn.textContent = getPrimaryActionLabel();
             renderFinalBtn.disabled = (state.selectedDraftIndex < 0 || !state.activeSessionId);
         }
     }
@@ -290,11 +288,29 @@
     }
 
     function applyStyleToPrompt(userPrompt) {
+        if (!userPrompt) {
+            return "";
+        }
         var suffix = STYLE_PROMPTS[state.selectedStyle] || "";
         if (!suffix) {
             return userPrompt;
         }
         return userPrompt + ", " + suffix;
+    }
+
+    function applyQuickPrompt(quickKey) {
+        var promptNode = el("promptInput");
+        if (!promptNode) {
+            return;
+        }
+        if (quickKey === "remove") {
+            promptNode.value = "";
+            selectStyleChip("match");
+        } else if (QUICK_PROMPTS.hasOwnProperty(quickKey)) {
+            promptNode.value = QUICK_PROMPTS[quickKey];
+        }
+        syncModeAndRgbaUi();
+        promptNode.focus();
     }
 
     function syncModeAndRgbaUi() {
@@ -303,7 +319,7 @@
         setText("modeBadge", label);
 
         if (!state.running) {
-            setText("primaryActionBtn", label);
+            setText("primaryActionBtn", getPrimaryActionLabel());
         }
 
         var autoBadge = el("autoContextBadge");
@@ -488,7 +504,7 @@
             hardware_profile: el("hardwareProfileSelect").value || "auto",
             vram_safety_cap: isVramSafetyCapEnabled(),
             padding_ratio: padPct / 100.0,
-            draft_steps: parseInt(el("draftStepsInput").value, 10) || 4,
+            draft_steps: parseInt(el("draftStepsInput").value, 10) || 8,
             final_steps: parseInt(el("finalStepsInput").value, 10) || 8
         };
 
@@ -703,7 +719,7 @@
             upscalerPreset: el("upscalerPresetSelect").value || state.config.defaultUpscalerPreset,
             hardwareProfile: el("hardwareProfileSelect").value || "auto",
             strictLayoutLock: (el("draftFinalModeSelect").value === "strict_layout_lock"),
-            draftSteps: parseInt(el("draftStepsInput").value, 10) || 4,
+            draftSteps: parseInt(el("draftStepsInput").value, 10) || 8,
             finalSteps: parseInt(el("finalStepsInput").value, 10) || 8,
             seed: seedVal,
             seedLocked: !!el("seedLockToggle").checked,
@@ -787,6 +803,136 @@
         });
     }
 
+    function renderLightboxFrame() {
+        var modal = el("lightboxModal");
+        if (!modal || state.lightboxItems.length === 0) {
+            return;
+        }
+        var total = state.lightboxItems.length;
+        var idx = Math.max(0, Math.min(total - 1, state.lightboxIndex));
+        state.lightboxIndex = idx;
+        var item = state.lightboxItems[idx];
+
+        setText("lightboxTitle", item.title || "Preview");
+        setText("lightboxCounter", String(idx + 1) + " / " + String(total));
+        el("lightboxImg").src = toFileUrl(item.path || "");
+
+        var prevBtn = el("lightboxPrevBtn");
+        var nextBtn = el("lightboxNextBtn");
+        if (prevBtn) {
+            prevBtn.disabled = (total <= 1);
+        }
+        if (nextBtn) {
+            nextBtn.disabled = (total <= 1);
+        }
+
+        var applyBtn = el("lightboxApplyBtn");
+        if (applyBtn) {
+            if (state.lightboxIsDraft && state.activeSessionId) {
+                removeClass(applyBtn, "hidden");
+                applyBtn.disabled = !!state.running;
+            } else {
+                addClass(applyBtn, "hidden");
+            }
+        }
+
+        var viewport = el("lightboxViewport");
+        var zoomBtn = el("lightboxZoomBtn");
+        if (state.lightboxZoomed) {
+            addClass(viewport, "zoomed");
+            if (zoomBtn) {
+                zoomBtn.textContent = "Fit View";
+            }
+        } else {
+            removeClass(viewport, "zoomed");
+            if (zoomBtn) {
+                zoomBtn.textContent = "1:1 Zoom";
+            }
+        }
+
+        if (state.lightboxIsDraft && item.draftIndex !== undefined) {
+            selectDraftCard(item.draftIndex);
+        }
+    }
+
+    function openLightbox(items, startIndex, isDraftMode) {
+        if (!items || items.length === 0) {
+            return;
+        }
+        state.lightboxItems = items;
+        state.lightboxIndex = startIndex || 0;
+        state.lightboxIsDraft = !!isDraftMode;
+        state.lightboxZoomed = false;
+        removeClass(el("lightboxModal"), "hidden");
+        renderLightboxFrame();
+    }
+
+    function closeLightbox() {
+        var modal = el("lightboxModal");
+        if (modal) {
+            addClass(modal, "hidden");
+        }
+        state.lightboxZoomed = false;
+    }
+
+    function navigateLightbox(delta) {
+        var total = state.lightboxItems.length;
+        if (total <= 1) {
+            return;
+        }
+        state.lightboxIndex = (state.lightboxIndex + delta + total) % total;
+        renderLightboxFrame();
+    }
+
+    function toggleLightboxZoom() {
+        state.lightboxZoomed = !state.lightboxZoomed;
+        renderLightboxFrame();
+    }
+
+    function openDraftLightbox(draftIndex) {
+        var items = [];
+        var startPos = 0;
+        var i;
+        for (i = 0; i < state.draftCandidates.length; i++) {
+            var c = state.draftCandidates[i];
+            var p = c.preview_path || c.image_path || c.path || c.url || "";
+            if (!p) {
+                continue;
+            }
+            if (i === draftIndex) {
+                startPos = items.length;
+            }
+            items.push({
+                title: "Result " + String(i + 1) + "  (Seed " + String(c.seed) + ")",
+                path: p,
+                draftIndex: i
+            });
+        }
+        openLightbox(items, startPos, true);
+    }
+
+    function openInputPreviewLightbox(whichKey) {
+        if (!state.lastExport) {
+            return;
+        }
+        var exp = state.lastExport;
+        var items = [];
+        var startPos = 0;
+        if (exp.localCropPath) {
+            if (whichKey === "crop") { startPos = items.length; }
+            items.push({ title: "Local Crop (" + String(exp.cropWidth) + "x" + String(exp.cropHeight) + ")", path: exp.localCropPath });
+        }
+        if (exp.localMaskPath) {
+            if (whichKey === "mask") { startPos = items.length; }
+            items.push({ title: "Selection Mask (White = Edit)", path: exp.localMaskPath });
+        }
+        if (exp.globalOverviewPath && !exp.skipGlobalOverview) {
+            if (whichKey === "overview") { startPos = items.length; }
+            items.push({ title: "Full Canvas Overview", path: exp.globalOverviewPath });
+        }
+        openLightbox(items, startPos, false);
+    }
+
     function handleGenerateDrafts() {
         if (state.running) {
             state.ipc.cancelJob(state.activeJobId, function () {
@@ -804,8 +950,9 @@
         }
 
         var prompt = el("promptInput").value.replace(/^\s+|\s+$/g, "");
-        if (!prompt) {
-            showError("Please enter a prompt first.");
+        var currentMode = getActiveMode();
+        if (!prompt && currentMode === "text_to_image") {
+            showError("Please enter a prompt for Text-to-Image mode.");
             return;
         }
 
@@ -814,7 +961,7 @@
         setProgressStage("Export", 10, "Auto-capturing mask & full canvas...");
 
         var adv = collectAdvancedOptions();
-        var styledPrompt = applyStyleToPrompt(prompt);
+        var styledPrompt = prompt ? applyStyleToPrompt(prompt) : "";
 
         /* Always refresh live Photoshop context so Selection / Layer Mask is captured automatically. */
         refreshDocumentContext(function () {
@@ -824,7 +971,7 @@
             var exportScript = "$.global.QwenHost.exportDualViewAssets(" +
                 JSON.stringify(workDir) + "," +
                 String(adv.paddingRatio) + "," +
-                expandFlag + ",false)";
+                expandFlag + ",true)";
 
             evalHostJson(exportScript, function (expErr, expRes) {
                 if (expErr || !expRes) {
@@ -834,7 +981,7 @@
                     return;
                 }
                 state.lastExport = expRes;
-                state.activeGroupName = sanitizeGroupName(prompt);
+                state.activeGroupName = sanitizeGroupName(prompt || "Remove");
                 if (!hasClass(el("inputPreviewSection"), "hidden")) {
                     renderInputPreview(expRes);
                 }
@@ -859,6 +1006,7 @@
                     skip_global_overview: !!expRes.skipGlobalOverview,
                     ref_images: refPaths,
                     bbox: expRes.bbox,
+                    selection_bbox: expRes.selectionBounds || null,
                     doc_w: expRes.docWidth,
                     doc_h: expRes.docHeight,
                     crop_w: expRes.cropWidth,
@@ -1125,8 +1273,52 @@
             }
             requestPlanPreview();
         };
+        el("promptInput").oninput = function () {
+            if (!state.running) {
+                setText("primaryActionBtn", getPrimaryActionLabel());
+            }
+        };
         el("freeVramBtn").onclick = handleFreeVram;
         el("stopBackendBtn").onclick = handleStopBackend;
+
+        el("previewCropTile").onclick = function () {
+            openInputPreviewLightbox("crop");
+        };
+        el("previewMaskTile").onclick = function () {
+            openInputPreviewLightbox("mask");
+        };
+        el("previewOverviewTile").onclick = function () {
+            openInputPreviewLightbox("overview");
+        };
+
+        el("lightboxBackdrop").onclick = closeLightbox;
+        el("lightboxCloseBtn").onclick = closeLightbox;
+        el("lightboxPrevBtn").onclick = function () {
+            navigateLightbox(-1);
+        };
+        el("lightboxNextBtn").onclick = function () {
+            navigateLightbox(1);
+        };
+        el("lightboxZoomBtn").onclick = toggleLightboxZoom;
+        el("lightboxImg").onclick = toggleLightboxZoom;
+        el("lightboxApplyBtn").onclick = function () {
+            closeLightbox();
+            handleRenderFinalClick();
+        };
+
+        var qKey;
+        for (qKey in QUICK_CHIP_IDS) {
+            if (QUICK_CHIP_IDS.hasOwnProperty(qKey)) {
+                (function (key) {
+                    var qBtn = el(QUICK_CHIP_IDS[key]);
+                    if (qBtn) {
+                        qBtn.onclick = function () {
+                            applyQuickPrompt(key);
+                        };
+                    }
+                })(qKey);
+            }
+        }
 
         var sKey;
         for (sKey in STYLE_CHIP_IDS) {
@@ -1148,14 +1340,36 @@
                     refreshDocumentContext();
                 }
             });
+            document.addEventListener("keydown", function (ev) {
+                if (hasClass(el("lightboxModal"), "hidden")) {
+                    return;
+                }
+                var key = ev.key || ev.keyCode;
+                if (key === "Escape" || key === 27) {
+                    closeLightbox();
+                } else if (key === "ArrowLeft" || key === 37) {
+                    navigateLightbox(-1);
+                } else if (key === "ArrowRight" || key === 39) {
+                    navigateLightbox(1);
+                }
+            });
         }
 
         var i;
         for (i = 0; i < 3; i++) {
             (function (idx) {
                 el("draftCard" + String(idx)).onclick = function () {
-                    selectDraftCard(idx);
+                    openDraftLightbox(idx);
                 };
+                var chk = el("draftCheck" + String(idx));
+                if (chk) {
+                    chk.onclick = function (ev) {
+                        if (ev && ev.stopPropagation) {
+                            ev.stopPropagation();
+                        }
+                        selectDraftCard(idx);
+                    };
+                }
             })(i);
         }
     }

@@ -375,8 +375,15 @@ def test_arbitrary_donut_mask_conditioned_in_draft_and_final_sd_calls(tmp_path: 
         assert draft_call["init_image"] is not None
         assert draft_call["mask_image"] is not None
         assert draft_call["strength"] == 1.0
-        assert draft_call["mask_image"] in draft_call["ref_images"]
-        assert "WHITE" in draft_call["prompt"] and "BLACK" in draft_call["prompt"]
+        # Ref #1 must be gray-hole masked crop; raw crop and mask_l must NOT be passed as -r.
+        assert draft_call["ref_images"][0].endswith("draft_ref_masked.png")
+        assert draft_call["ref_images"][1].endswith("global_overview.png")
+        assert draft_call["mask_image"] not in draft_call["ref_images"]
+        assert str(crop_path) not in draft_call["ref_images"]
+        assert "<image1>" in draft_call["prompt"]
+        assert "<image2>" in draft_call["prompt"]
+        assert "solid gray masked region" in draft_call["prompt"]
+        assert "do not copy unrelated" in draft_call["prompt"]
 
         with Image.open(draft_call["mask_image"]) as m_img:
             assert m_img.mode == "L"
@@ -399,7 +406,9 @@ def test_arbitrary_donut_mask_conditioned_in_draft_and_final_sd_calls(tmp_path: 
         assert final_call["init_image"] is not None
         assert final_call["mask_image"] is not None
         assert final_call["strength"] == 1.0
-        assert final_call["mask_image"] in final_call["ref_images"]
+        assert final_call["ref_images"][0].endswith("final_seed_11_ref_masked.png")
+        assert final_call["mask_image"] not in final_call["ref_images"]
+        assert str(crop_path) not in final_call["ref_images"]
 
         out_rgba = np.array(Image.open(final_res.json()["output_path"]))
         assert out_rgba.shape == (h, w, 4)
@@ -407,3 +416,49 @@ def test_arbitrary_donut_mask_conditioned_in_draft_and_final_sd_calls(tmp_path: 
         assert int(out_rgba[:, :, 3][mask == 0].max()) == 0
         assert int(out_rgba[h // 2, w // 2, 3]) == 0
         assert int(out_rgba[h // 2, w // 2 - 70, 3]) > 200
+
+
+def test_empty_prompt_auto_remove_and_no_double_padding(tmp_path: Path) -> None:
+    """Empty prompt defaults to object removal and `selection_bbox` prevents double padding."""
+    settings = _make_settings(tmp_path)
+    runner = _DeterministicMockRunner()
+    app = create_app(settings=settings, runner=runner, start_ipc=False)
+    crop_path, mask_path, overview_path = _create_dual_view_fixture(tmp_path)
+
+    with TestClient(app) as client:
+        draft_res = client.post(
+            "/jobs/draft",
+            json={
+                "mode": "generative_fill",
+                "prompt": "",
+                "doc_w": 5072,
+                "doc_h": 2853,
+                "bbox": [652, 0, 2352, 1565],
+                "selection_bbox": [1002, 0, 2002, 1159],
+                "local_crop_path": str(crop_path),
+                "local_mask_path": str(mask_path),
+                "global_overview_path": str(overview_path),
+                "padding_ratio": 0.35,
+                "num_candidates": 1,
+                "seed": 7,
+            },
+        )
+        assert draft_res.status_code == 200
+        plan = draft_res.json()["plan"]
+        # Should pad 1000x1159 ONCE (1700x1970 -> 2K tier, NOT 2890x2660 Zone 3 upscale!).
+        assert plan["crop_w"] == 1700
+        assert plan["crop_h"] == 1970
+        assert plan["needs_upscale"] is False
+        assert "Remove any unwanted objects completely" in runner.calls[0]["prompt"]
+
+        # Text-to-image still rejects empty prompts.
+        t2i_res = client.post(
+            "/jobs/draft",
+            json={
+                "mode": "text_to_image",
+                "prompt": "   ",
+                "doc_w": 1024,
+                "doc_h": 1024,
+            },
+        )
+        assert t2i_res.status_code == 422

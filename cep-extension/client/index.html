@@ -8,173 +8,145 @@
 </head>
 <body>
   <div id="appRoot" class="panel-root">
-    <!-- Compact Header Bar -->
+    <!-- Minimal Studio Header -->
     <header class="studio-header">
       <div class="header-left">
         <span id="statusDot" class="status-dot status-offline" title="Backend Status"></span>
         <span class="brand-title">Qwen Studio</span>
-        <span id="statusText" class="status-text">Initializing...</span>
+        <span id="statusText" class="status-text">Starting...</span>
       </div>
-      <div class="header-pills">
-        <span id="transportBadge" class="pill pill-muted">HTTP</span>
-        <span id="gpuProfileBadge" class="pill pill-muted">Auto</span>
-        <span id="maxResBadge" class="pill pill-muted">Model: 2K</span>
+      <div class="header-actions">
+        <button id="previewInputBtn" type="button" class="btn-subtle-sm" title="Capture and inspect Mask, Crop, and Overview">Check Input</button>
+        <button id="refreshCtxBtn" type="button" class="icon-btn" title="Refresh Photoshop selection context">&#8635;</button>
       </div>
     </header>
 
-    <!-- Auto-Context Detection Card (No Manual Add Required) -->
-    <section class="studio-card">
-      <div class="card-row space-between">
-        <div class="pill-group">
-          <span id="autoContextBadge" class="pill pill-auto">Auto: Mask + Full Canvas</span>
-          <span id="modeBadge" class="pill pill-accent">Generative Fill</span>
-        </div>
-        <div class="inline-right">
-          <button id="previewInputBtn" type="button" class="btn-chip-sm btn-inspect" title="Capture and visually inspect exact Mask, Local Crop, and Full Overview">Check Input</button>
-          <button id="refreshCtxBtn" type="button" class="icon-btn" title="Refresh Mask &amp; Canvas Context">&#8635;</button>
-        </div>
-      </div>
-      <div class="card-row space-between sub-row">
-        <span id="resolutionPlanBadge" class="plan-text">Ready &mdash; auto-reads mask on generate</span>
-        <div class="inline-right">
-          <select id="modeSelect" class="ps-select select-compact" title="Override AI Mode">
-            <option value="auto">Auto</option>
-            <option value="generative_fill">Fill</option>
-            <option value="generative_expand">Expand</option>
-            <option value="global_edit">Global</option>
-            <option value="multi_reference">Multi-Ref</option>
-            <option value="text_to_image">Txt2Img</option>
-          </select>
-          <label id="rgbaToggleLabel" class="toggle-pill" title="Preserve 32-bit RGBA transparent background">
-            <input type="checkbox" id="rgbaToggle" />
-            <span>RGBA</span>
-          </label>
-        </div>
-      </div>
-      <div id="vramWarningBanner" class="vram-warning hidden"></div>
-    </section>
+    <!-- Primary Prompt & Action Card -->
+    <section class="studio-card hero-card">
+      <textarea id="promptInput" class="prompt-textarea" rows="3" placeholder="Leave empty to remove selected object, or describe what to fill..."></textarea>
 
-    <!-- Visual Check Input Preview Card (Mask + Local Crop + Full Overview) -->
-    <section id="inputPreviewSection" class="studio-card input-preview-card hidden">
-      <div class="card-row space-between section-head">
-        <div class="preview-title-wrap">
-          <span class="section-label">Captured Input Preview</span>
-          <span id="inputPreviewMeta" class="pill pill-muted">--</span>
-        </div>
-        <button id="closeInputPreviewBtn" type="button" class="icon-btn icon-btn-sm" title="Hide Input Preview">&times;</button>
-      </div>
-      <div class="input-preview-grid">
-        <div class="preview-tile">
-          <div class="preview-thumb-box thumb-checker">
-            <img id="previewCropImg" class="preview-thumb" alt="Local Crop" src="" />
-          </div>
-          <span id="previewCropLabel" class="preview-caption">Local Crop</span>
-        </div>
-        <div class="preview-tile">
-          <div class="preview-thumb-box thumb-black">
-            <img id="previewMaskImg" class="preview-thumb" alt="Mask Shape" src="" />
-          </div>
-          <span id="previewMaskLabel" class="preview-caption">Mask (White=Edit)</span>
-        </div>
-        <div class="preview-tile">
-          <div class="preview-thumb-box thumb-checker">
-            <img id="previewOverviewImg" class="preview-thumb" alt="Full Overview" src="" />
-            <span id="previewOverviewEmpty" class="preview-skipped hidden">Skipped<br />(&gt;=70%)</span>
-          </div>
-          <span id="previewOverviewLabel" class="preview-caption">Full Overview</span>
+      <!-- Simple One-Click Quick Prompts -->
+      <div class="row-group">
+        <span class="mini-label">Quick</span>
+        <div id="quickPromptRow" class="chip-row">
+          <button id="quickPromptRemove" type="button" class="chip-btn quick-chip" data-quick="remove">Remove</button>
+          <button id="quickPromptCleanBg" type="button" class="chip-btn quick-chip" data-quick="clean_bg">Clean BG</button>
+          <button id="quickPromptBokeh" type="button" class="chip-btn quick-chip" data-quick="soft_bokeh">Soft Bokeh</button>
+          <button id="quickPromptLight" type="button" class="chip-btn quick-chip" data-quick="fix_light">Fix Light</button>
+          <button id="quickPromptAura" type="button" class="chip-btn quick-chip" data-quick="magic_glow">Magic Glow</button>
         </div>
       </div>
-    </section>
 
-    <!-- Cosplay & Photo Style Presets -->
-    <section class="studio-section">
-      <div class="section-label">Cosplay &amp; Photo Style</div>
-      <div id="styleChipsRow" class="style-chips">
-        <button id="styleChipMatch" type="button" class="style-chip active" data-style="match">Match Original</button>
-        <button id="styleChipCosplay" type="button" class="style-chip" data-style="cosplay_photo">Cosplay Photo</button>
-        <button id="styleChipAnime" type="button" class="style-chip" data-style="anime">Anime / 2.5D</button>
-        <button id="styleChipCinematic" type="button" class="style-chip" data-style="cinematic">Cinematic</button>
-        <button id="styleChipVfx" type="button" class="style-chip" data-style="magic_vfx">Magic VFX</button>
+      <!-- Calm Style Chips -->
+      <div class="row-group">
+        <span class="mini-label">Style</span>
+        <div id="styleChipsRow" class="chip-row">
+          <button id="styleChipMatch" type="button" class="chip-btn style-chip active" data-style="match">Original</button>
+          <button id="styleChipCosplay" type="button" class="chip-btn style-chip" data-style="cosplay_photo">Cosplay</button>
+          <button id="styleChipAnime" type="button" class="chip-btn style-chip" data-style="anime">Anime</button>
+          <button id="styleChipCinematic" type="button" class="chip-btn style-chip" data-style="cinematic">Cinematic</button>
+          <button id="styleChipVfx" type="button" class="chip-btn style-chip" data-style="magic_vfx">VFX</button>
+        </div>
       </div>
-    </section>
 
-    <!-- Prompt Input Card -->
-    <section class="studio-card prompt-card">
-      <textarea id="promptInput" class="ps-textarea" rows="3" placeholder="Describe what to generate or edit (EN / VI)..."></textarea>
-    </section>
+      <button id="primaryActionBtn" type="button" class="btn-primary">Remove Object</button>
 
-    <!-- Primary Action + Staged Progress -->
-    <section class="studio-section">
-      <button id="primaryActionBtn" type="button" class="btn-primary-gradient">Generative Fill</button>
       <div id="progressWrap" class="progress-wrap hidden">
         <div class="progress-track">
           <div id="progressBarFill" class="progress-fill" style="width: 0%;"></div>
         </div>
-        <div class="progress-stages">
-          <span id="stageExport" class="stage-pill">Export</span>
-          <span id="stageEncode" class="stage-pill">Encode</span>
-          <span id="stageDiffusion" class="stage-pill">Diffusion</span>
-          <span id="stageDecode" class="stage-pill">Decode</span>
-          <span id="stageBlend" class="stage-pill">Blend</span>
-          <span id="stageImport" class="stage-pill">Import</span>
-        </div>
-        <div id="progressMessage" class="progress-msg">Waiting...</div>
+        <div id="progressMessage" class="progress-msg">Working...</div>
       </div>
       <div id="errorBanner" class="error-banner hidden"></div>
     </section>
 
-    <!-- 3-Candidate Draft Preview Grid -->
-    <section id="draftSection" class="studio-section hidden">
+    <!-- 3-Candidate Results Grid (Click any image to zoom) -->
+    <section id="draftSection" class="studio-card hidden">
       <div class="card-row space-between section-head">
-        <span class="section-label">Draft Candidates</span>
-        <span id="draftSessionBadge" class="pill pill-session">--</span>
+        <div class="title-with-hint">
+          <span class="section-label">Results</span>
+          <span class="hint-text">Click to zoom</span>
+        </div>
+        <span id="draftSessionBadge" class="meta-pill">--</span>
       </div>
       <div id="draftGrid" class="draft-grid">
-        <div id="draftCard0" class="draft-card" data-index="0">
+        <div id="draftCard0" class="draft-card" data-index="0" title="Click to inspect full size">
           <div class="draft-thumb-wrap">
-            <img id="draftImg0" class="draft-thumb" alt="Draft 1" src="" />
-            <span class="draft-check">&#10003;</span>
-            <span id="draftSeed0" class="seed-pill">Seed --</span>
+            <img id="draftImg0" class="draft-thumb" alt="Result 1" src="" />
+            <span id="draftCheck0" class="draft-check" title="Select without zooming">&#10003;</span>
+            <span id="draftSeed0" class="seed-tag">--</span>
           </div>
         </div>
-        <div id="draftCard1" class="draft-card" data-index="1">
+        <div id="draftCard1" class="draft-card" data-index="1" title="Click to inspect full size">
           <div class="draft-thumb-wrap">
-            <img id="draftImg1" class="draft-thumb" alt="Draft 2" src="" />
-            <span class="draft-check">&#10003;</span>
-            <span id="draftSeed1" class="seed-pill">Seed --</span>
+            <img id="draftImg1" class="draft-thumb" alt="Result 2" src="" />
+            <span id="draftCheck1" class="draft-check" title="Select without zooming">&#10003;</span>
+            <span id="draftSeed1" class="seed-tag">--</span>
           </div>
         </div>
-        <div id="draftCard2" class="draft-card" data-index="2">
+        <div id="draftCard2" class="draft-card" data-index="2" title="Click to inspect full size">
           <div class="draft-thumb-wrap">
-            <img id="draftImg2" class="draft-thumb" alt="Draft 3" src="" />
-            <span class="draft-check">&#10003;</span>
-            <span id="draftSeed2" class="seed-pill">Seed --</span>
+            <img id="draftImg2" class="draft-thumb" alt="Result 3" src="" />
+            <span id="draftCheck2" class="draft-check" title="Select without zooming">&#10003;</span>
+            <span id="draftSeed2" class="seed-tag">--</span>
           </div>
         </div>
       </div>
       <div class="draft-actions-row">
-        <button id="renderFinalBtn" type="button" class="btn-secondary-accent" disabled="disabled">Apply Final HQ</button>
+        <button id="renderFinalBtn" type="button" class="btn-apply" disabled="disabled">Apply Final HQ</button>
         <div id="variationsSection" class="variations-inline hidden">
-          <button id="varPrevBtn" type="button" class="btn-chip-sm">&lt;</button>
+          <button id="varPrevBtn" type="button" class="btn-subtle-sm">&lt;</button>
           <span id="varCounterLabel" class="var-counter">1 / 1</span>
-          <button id="varNextBtn" type="button" class="btn-chip-sm">&gt;</button>
-          <button id="renderAnotherSeedBtn" type="button" class="btn-chip-sm">Another Seed</button>
+          <button id="varNextBtn" type="button" class="btn-subtle-sm">&gt;</button>
+          <button id="renderAnotherSeedBtn" type="button" class="btn-subtle-sm">New Seed</button>
         </div>
       </div>
       <div id="activeGroupLabel" class="group-hint"></div>
     </section>
 
-    <!-- Collapsed Optional Extra References Accordion -->
+    <!-- Visual Check Input Preview Card (Click any tile to zoom) -->
+    <section id="inputPreviewSection" class="studio-card hidden">
+      <div class="card-row space-between section-head">
+        <div class="title-with-hint">
+          <span class="section-label">Input Preview</span>
+          <span id="inputPreviewMeta" class="meta-pill">--</span>
+        </div>
+        <button id="closeInputPreviewBtn" type="button" class="icon-btn icon-btn-sm" title="Hide Preview">&times;</button>
+      </div>
+      <div class="input-preview-grid">
+        <div id="previewCropTile" class="preview-tile clickable-tile" title="Click to zoom crop">
+          <div class="preview-thumb-box thumb-checker">
+            <img id="previewCropImg" class="preview-thumb" alt="Local Crop" src="" />
+          </div>
+          <span id="previewCropLabel" class="preview-caption">Crop</span>
+        </div>
+        <div id="previewMaskTile" class="preview-tile clickable-tile" title="Click to zoom mask">
+          <div class="preview-thumb-box thumb-black">
+            <img id="previewMaskImg" class="preview-thumb" alt="Mask Shape" src="" />
+          </div>
+          <span id="previewMaskLabel" class="preview-caption">Mask</span>
+        </div>
+        <div id="previewOverviewTile" class="preview-tile clickable-tile" title="Click to zoom overview">
+          <div class="preview-thumb-box thumb-checker">
+            <img id="previewOverviewImg" class="preview-thumb" alt="Full Overview" src="" />
+            <span id="previewOverviewEmpty" class="preview-skipped hidden">Skipped</span>
+          </div>
+          <span id="previewOverviewLabel" class="preview-caption">Overview</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Collapsed Extra References Accordion -->
     <section class="accordion-card">
       <button id="refsToggleBtn" type="button" class="accordion-header" aria-expanded="false">
-        <span><span id="refsChevron" class="chevron">&#9656;</span> Extra References (Optional &middot; <span id="refCountLabel">0</span>/<span id="refMaxLabel">10</span>)</span>
+        <span><span id="refsChevron" class="chevron">&#9656;</span> Extra References (<span id="refCountLabel">0</span>/<span id="refMaxLabel">10</span>)</span>
       </button>
       <div id="refsDrawer" class="accordion-body hidden">
-        <div class="helper-note">Mask &amp; full canvas are auto-captured on Generative Fill. Add extra refs only for Multi-Ref transfer.</div>
-        <div class="btn-group-inline refs-toolbar">
-          <button id="addLayerRefBtn" type="button" class="btn-chip-sm">+ Layer</button>
-          <button id="addFileRefBtn" type="button" class="btn-chip-sm">+ File</button>
-          <button id="clearRefsBtn" type="button" class="btn-chip-sm btn-ghost">Clear</button>
+        <div class="helper-note">Selection mask and canvas context are captured automatically. Add extra images only for reference transfer.</div>
+        <div class="refs-toolbar">
+          <button id="addLayerRefBtn" type="button" class="btn-subtle-sm">+ Layer</button>
+          <button id="addFileRefBtn" type="button" class="btn-subtle-sm">+ File</button>
+          <button id="clearRefsBtn" type="button" class="btn-subtle-sm btn-ghost">Clear</button>
         </div>
         <div id="refTray" class="ref-tray">
           <span class="ref-empty">No extra references added</span>
@@ -182,12 +154,43 @@
       </div>
     </section>
 
-    <!-- Collapsed Advanced Settings Accordion -->
+    <!-- Collapsed Settings & Hardware Accordion -->
     <section class="accordion-card">
       <button id="advancedToggleBtn" type="button" class="accordion-header" aria-expanded="false">
-        <span><span id="advancedChevron" class="chevron">&#9656;</span> Advanced Settings</span>
+        <span><span id="advancedChevron" class="chevron">&#9656;</span> Settings &amp; Hardware</span>
       </button>
       <div id="advancedDrawer" class="accordion-body hidden">
+        <!-- Technical Readouts moved neatly out of the main flow -->
+        <div class="status-grid">
+          <span id="autoContextBadge" class="meta-pill">Auto: Mask + Canvas</span>
+          <span id="modeBadge" class="meta-pill">Generative Fill</span>
+          <span id="transportBadge" class="meta-pill">HTTP</span>
+          <span id="gpuProfileBadge" class="meta-pill">Auto</span>
+          <span id="maxResBadge" class="meta-pill">Model: 2K</span>
+        </div>
+        <div id="resolutionPlanBadge" class="plan-text">Ready &mdash; auto-reads mask on run</div>
+        <div id="vramWarningBanner" class="vram-warning hidden"></div>
+
+        <div class="form-row-grid">
+          <div class="form-col">
+            <label for="modeSelect" class="form-label">Mode</label>
+            <select id="modeSelect" class="ps-select">
+              <option value="auto">Auto</option>
+              <option value="generative_fill">Fill / Remove</option>
+              <option value="generative_expand">Expand</option>
+              <option value="global_edit">Global Edit</option>
+              <option value="multi_reference">Multi-Ref</option>
+              <option value="text_to_image">Txt2Img</option>
+            </select>
+          </div>
+          <div class="form-col checkbox-col">
+            <label id="rgbaToggleLabel" class="toggle-inline" title="Preserve 32-bit RGBA transparent background">
+              <input type="checkbox" id="rgbaToggle" />
+              <span>Preserve RGBA</span>
+            </label>
+          </div>
+        </div>
+
         <div class="form-row">
           <label for="modelPresetSelect" class="form-label">Model Preset</label>
           <select id="modelPresetSelect" class="ps-select"></select>
@@ -219,7 +222,7 @@
         <div class="form-row-grid">
           <div class="form-col">
             <label for="draftStepsInput" class="form-label">Draft Steps</label>
-            <input id="draftStepsInput" type="number" class="ps-input" min="2" max="16" value="4" />
+            <input id="draftStepsInput" type="number" class="ps-input" min="4" max="16" value="8" />
           </div>
           <div class="form-col">
             <label for="finalStepsInput" class="form-label">Final Steps</label>
@@ -277,16 +280,41 @@
         </div>
 
         <div class="form-row-grid drawer-actions">
-          <button id="freeVramBtn" type="button" class="btn-chip-sm">Free VRAM Now</button>
-          <button id="stopBackendBtn" type="button" class="btn-chip-sm btn-danger">Stop Backend</button>
+          <button id="freeVramBtn" type="button" class="btn-subtle-sm">Free VRAM</button>
+          <button id="stopBackendBtn" type="button" class="btn-subtle-sm btn-danger">Stop Backend</button>
         </div>
       </div>
     </section>
 
     <footer class="panel-footer">
       <span id="configSourceLabel" class="footer-note">Config: defaults</span>
-      <span id="statusMessageFooter" class="footer-note">Offline Local</span>
+      <span id="statusMessageFooter" class="footer-note">Local</span>
     </footer>
+  </div>
+
+  <!-- Lightbox Click-to-Zoom Modal -->
+  <div id="lightboxModal" class="lightbox-modal hidden" role="dialog" aria-modal="true" aria-label="Image Zoom Preview">
+    <div id="lightboxBackdrop" class="lightbox-backdrop"></div>
+    <div class="lightbox-dialog">
+      <div class="lightbox-header">
+        <span id="lightboxTitle" class="lightbox-title">Preview</span>
+        <div class="lightbox-header-btns">
+          <button id="lightboxZoomBtn" type="button" class="btn-subtle-sm">1:1 Zoom</button>
+          <button id="lightboxCloseBtn" type="button" class="icon-btn icon-btn-sm" title="Close (Esc)">&times;</button>
+        </div>
+      </div>
+      <div id="lightboxViewport" class="lightbox-viewport">
+        <img id="lightboxImg" class="lightbox-img" alt="Zoomed preview" src="" />
+      </div>
+      <div class="lightbox-footer">
+        <div class="lightbox-nav">
+          <button id="lightboxPrevBtn" type="button" class="btn-subtle-sm">&lt; Prev</button>
+          <span id="lightboxCounter" class="var-counter">1 / 1</span>
+          <button id="lightboxNextBtn" type="button" class="btn-subtle-sm">Next &gt;</button>
+        </div>
+        <button id="lightboxApplyBtn" type="button" class="btn-apply">Apply Final HQ</button>
+      </div>
+    </div>
   </div>
 
   <!-- Strict ES5 script load order -->
