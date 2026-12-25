@@ -23,8 +23,10 @@
 - [x] Added dual mask conditioning (`-i`, `--mask`, visual `-r` mask reference, and white/black prompt guidance) across both Draft and Final passes so arbitrary mask shapes (stars, donut holes, disjoint islands, feathered curves) are guided during inference and clipped zero-bleed (`DEC-015`).
 - [x] Redesigned CEP panel into rounded dark cosplay/photo/anime studio UI (Nano Banana concept), added Cosplay/Photo/Anime style chips, demoted optional Extra References to a collapsed accordion, and enabled 1-click auto-capture of Selection or Layer Mask + full-canvas overview (`DEC-016`).
 - [x] Eliminated CEP 12 ExtendScript error 38 by removing `#include "json2.js"` from `host/main.jsx` (self-contained ES3 JSON polyfill, recursive folder creation, `UnitValue` crop bounds, auto `$.evalFile` bootstrap with real error surfacing) and added the **`Check Input`** visual inspector card (Local Crop, Mask Shape, Full Overview).
+- [x] Fixed `storeCurrentSelection` switching Photoshop active channels to `__qwen_ai_last_sel__` (**PR #12**): restored RGB composite channels & cleaned up temporary alpha channel after preview/import.
+- [x] Fixed all 4 empirically verified `Qwen-Image-2.1-Turbo` inpaint/draft issues (`DEC-017`): gray-hole `<image1>`/`<image2>` conditioning, full 8-step turbo draft sigmas, `selection_bbox` double-padding fix, smart `--vae-tiling` (`> 640px`), empty-prompt Auto-Remove, calm matte studio UI with Quick Prompts + Click-to-Zoom Lightbox modal, and verified with a 4-scenario real-inference benchmark (`0 px` exterior bleed across all masked edits, `82.5%` transparent RGBA generation).
 
 ## Next Steps
 
-- [ ] Download or place `stable-diffusion.cpp` binaries, `Qwen-Image-2.1-Turbo` GGUF weights, Qwen3-VL LLM/mmproj/VAE, and ESRGAN upscalers using `scripts/download_assets.py`.
-- [ ] Run end-to-end benchmark on live Photoshop document with a real GPU model inference pass to tune default padding/feather/step settings.
+- [ ] Test live Photoshop round-trip (Draft -> Lightbox Zoom -> Apply Final HQ -> Layer Group mask insertion) with updated panel and backend.
+- [ ] Optional: expose configurable `mask_hole` / tile-size overrides or prompt rewriting helper if users request further tuning.

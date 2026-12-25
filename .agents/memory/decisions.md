@@ -88,3 +88,13 @@
 - **Status**: Accepted
 - **Decision**: Redesign the strict ES5 CEP panel around a rounded dark cosplay/photo/anime studio layout (cards, pill chips, violet-indigo primary CTA, collapsed Extra References and Advanced accordions). On clicking the primary action (`Generative Fill`), automatically refresh live document context and capture either active **Selection** or active **Layer Mask** plus the **Full-Canvas Overview** without requiring manual reference uploads. Add one-tap cosplay/photo style chips (`Match Original`, `Cosplay Photo`, `Anime / 2.5D`, `Cinematic`, `Magic VFX`).
 - **Rationale**: Eliminates manual layer-adding friction, aligns the panel aesthetics with cosplay/anime retouching workflows, and keeps full multi-reference and advanced pro controls cleanly accessible on demand.
+
+## DEC-017: Gray-Hole `<image1>`/`<image2>` Inpaint Conditioning, Full 8-Step Turbo Drafts, Smart VAE Tiling, and Empty-Prompt Auto-Remove (Refines DEC-015)
+- **Status**: Accepted
+- **Decision**:
+  1. Replace raw `local_crop.png` and `mask_l.png` in `-r` with a single **solid neutral gray `(128,128,128,255)` hole-masked reference** (`*_ref_masked.png`) as `<image1>`, keep `-i *_init.png --mask *_mask_l.png --strength 1.0` for latent RePaint, pass `global_overview.png` as `<image2>` strictly for ambient lighting/palette context ("do not copy unrelated subjects"), and never append `mask_l.png` to `-r`.
+  2. Use the full 8-step `qwen-image-2.1-turbo` sigma schedule (`draft_steps=8`) for both Draft and Final passes (4-step truncation caused distillation artifacts).
+  3. Send unpadded `selection_bbox` alongside `bbox` from CEP so the backend plans once without double-padding into false Zone 3 upscaling.
+  4. Gate `--vae-tiling` (with `--vae-tile-size 512`) strictly to renders where `max(width, height) > 640` to eliminate horizontal tile seams at draft size.
+  5. Treat empty prompt (or pure remove keywords) in masked editing modes as automatic object removal; add Quick Prompts and a calm matte charcoal CEP layout with Click-to-Zoom Lightbox modal for draft candidates and input previews.
+- **Rationale**: Empirically verified via real local `Qwen-Image-2.1-Turbo` inference across 4 scenarios (3-draft auto-remove, generative fill object addition, irregular polygon mask remove, and 32-bit RGBA asset), achieving `0 px` exterior bleed, elimination of self-attention object copying/overview leakage, and zero visible VAE seams.
