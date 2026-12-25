@@ -86,9 +86,12 @@ class BackendService:
         """Attach the active File-Queue IPC watcher for live progress mirroring."""
         self.ipc_watcher = watcher
 
-    def _get_hardware_and_profile(self) -> tuple[HardwareInfo, HardwareProfile]:
+    def _get_hardware_and_profile(
+        self, requested_profile: str | None = None
+    ) -> tuple[HardwareInfo, HardwareProfile]:
         hw = detect_hardware()
-        profile = resolve_profile(self.settings.hardware_profile, hw)
+        target = requested_profile or self.settings.hardware_profile
+        profile = resolve_profile(target, hw)
         return hw, profile
 
     def _get_model_preset(self, preset_id: str | None = None) -> ModelPreset:
@@ -111,14 +114,50 @@ class BackendService:
             raise NotFoundError(f"Upscaler preset not found: {target_id}")
         return preset
 
-    def _create_job(self, kind: str, session_id: str | None = None) -> str:
-        job_id = uuid.uuid4().hex[:12]
+    @staticmethod
+    def _compute_progress(status: str, step: int, total_steps: int) -> int:
+        if status == "completed":
+            return 100
+        if total_steps > 0:
+            return max(0, min(99, int(round((step / float(total_steps)) * 100.0))))
+        if status == "running":
+            return 10
+        return 0
+
+    @staticmethod
+    def _infer_stage(status: str, message: str) -> str:
+        lower = message.lower()
+        if "upscal" in lower:
+            return "Upscale"
+        if "composite" in lower or "zero-bleed" in lower or "blend" in lower:
+            return "Blend"
+        if "decode" in lower:
+            return "Decode"
+        if "encode" in lower or "plan" in lower or "prepar" in lower:
+            return "Encode"
+        if "export" in lower:
+            return "Export"
+        if "import" in lower or status == "completed":
+            return "Import" if "import" in lower else "Decode"
+        if status == "queued":
+            return "Queued"
+        return "Diffusion"
+
+    def _create_job(
+        self,
+        kind: str,
+        session_id: str | None = None,
+        job_id: str | None = None,
+    ) -> str:
+        resolved_id = (job_id or "").strip() or uuid.uuid4().hex[:12]
         now = time.time()
         record = {
-            "job_id": job_id,
+            "job_id": resolved_id,
             "session_id": session_id,
             "kind": kind,
             "status": "queued",
+            "stage": "Queued",
+            "progress": 0,
             "step": 0,
             "total_steps": 0,
             "message": "Queued",
@@ -128,9 +167,9 @@ class BackendService:
             "updated_at": now,
         }
         with self._lock:
-            self._jobs[job_id] = record
+            self._jobs[resolved_id] = record
         self._publish_progress(record)
-        return job_id
+        return resolved_id
 
     def _update_job(
         self,
@@ -139,6 +178,7 @@ class BackendService:
         status: JobState | None = None,
         step: int | None = None,
         total_steps: int | None = None,
+        stage: str | None = None,
         message: str | None = None,
         result: dict[str, Any] | None = None,
         error: str | None = None,
@@ -157,6 +197,10 @@ class BackendService:
                 record["result"] = result
             if error is not None:
                 record["error"] = error
+            record["stage"] = stage or self._infer_stage(record["status"], record["message"])
+            record["progress"] = self._compute_progress(
+                record["status"], record["step"], record["total_steps"]
+            )
             record["updated_at"] = time.time()
             snapshot = dict(record)
         self._publish_progress(snapshot)
@@ -173,6 +217,8 @@ class BackendService:
                     "status": record["status"],
                     "session_id": record.get("session_id"),
                     "kind": record.get("kind"),
+                    "stage": record.get("stage", "Queued"),
+                    "progress": record.get("progress", 0),
                     "step": record["step"],
                     "total_steps": record["total_steps"],
                     "message": record["message"],
@@ -266,7 +312,7 @@ class BackendService:
 
     def plan(self, req: PlanRequest) -> PlanResponse:
         """Compute the 3-zone resolution plan, spatial hint, and transparency state."""
-        _, profile = self._get_hardware_and_profile()
+        _, profile = self._get_hardware_and_profile(req.hardware_profile)
         preset = self._get_model_preset(req.model_preset_id)
         res_plan = plan_resolution(
             mask_w=req.mask_w,
@@ -298,14 +344,14 @@ class BackendService:
     def run_draft(self, req: DraftRequest) -> DraftResponse:
         """Execute Stage 1: generate fast draft preview candidates with distinct saved seeds."""
         session_id = uuid.uuid4().hex[:12]
-        job_id = self._create_job("draft", session_id=session_id)
+        job_id = self._create_job("draft", session_id=session_id, job_id=req.job_id)
         session_dir = self.settings.work_dir / session_id
         drafts_dir = session_dir / "drafts"
         drafts_dir.mkdir(parents=True, exist_ok=True)
 
         try:
             self._update_job(job_id, status="running", message="Planning draft candidates")
-            _, profile = self._get_hardware_and_profile()
+            _, profile = self._get_hardware_and_profile(req.hardware_profile)
             preset = self._get_model_preset(req.model_preset_id)
 
             anchor_bbox: list[int] | None = req.bbox.as_list() if req.bbox else None
@@ -507,13 +553,13 @@ class BackendService:
             raise NotFoundError(f"Session not found: {req.session_id}")
 
         session_data = json.loads(session_path.read_text(encoding="utf-8"))
-        job_id = self._create_job("final", session_id=req.session_id)
+        job_id = self._create_job("final", session_id=req.session_id, job_id=req.job_id)
         final_dir = session_dir / "final"
         final_dir.mkdir(parents=True, exist_ok=True)
 
         try:
             self._update_job(job_id, status="running", message="Preparing full-quality render")
-            _, profile = self._get_hardware_and_profile()
+            _, profile = self._get_hardware_and_profile(req.hardware_profile)
             preset = self._get_model_preset(session_data.get("model_preset_id"))
             res_plan = ResolutionPlan.model_validate(session_data["plan"])
 
@@ -656,9 +702,9 @@ class BackendService:
                     crop_w=target_w,
                     crop_h=target_h,
                     feather_px=req.feather_px,
-                    edge_blend=req.edge_blend,
+                    edge_blend=req.effective_edge_blend,
                     ring_px=req.ring_px,
-                    color_match_strength=req.color_match_strength,
+                    color_match_strength=req.effective_color_match_strength,
                     grain_match=req.grain_match,
                     grain_strength=req.grain_strength,
                     lock_original_alpha=req.lock_original_alpha,
@@ -785,6 +831,13 @@ class BackendService:
                 return 200, self.cancel_job(job_id).model_dump()
             if normalized in ("free_vram", "vram/free"):
                 return 200, self.free_vram().model_dump()
+            # Support REST-style dynamic paths used by the ES5 CEP File-IPC client.
+            if normalized.startswith("jobs/"):
+                parts = normalized.split("/")
+                if len(parts) == 3 and parts[2] == "cancel" and parts[1]:
+                    return 200, self.cancel_job(parts[1]).model_dump()
+                if len(parts) == 2 and parts[1] not in ("draft", "final", "status", "cancel"):
+                    return 200, self.get_job(parts[1]).model_dump()
             return 404, ErrorResponse(
                 error="unknown_action",
                 detail=f"Unsupported IPC action: {action}",

@@ -62,21 +62,21 @@ ASSET_MANIFEST: List[AssetSpec] = [
         description="Qwen-Image-2.1-Turbo DiT denoiser (Q3_K_XL, ultra-low VRAM).",
     ),
     AssetSpec(
-        key="llm_q4kxl",
+        key="llm_q4km",
         component="llm",
         target_kind="models",
-        filename="Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf",
+        filename="Qwen3-VL-8B-Instruct-Q4_K_M.gguf",
         url=(
             "https://huggingface.co/unsloth/Qwen3-VL-8B-Instruct-GGUF/"
-            "resolve/main/Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf"
+            "resolve/main/Qwen3-VL-8B-Instruct-Q4_K_M.gguf"
         ),
-        description="Qwen3-VL-8B-Instruct multimodal text encoder (UD-Q4_K_XL).",
+        description="Qwen3-VL-8B-Instruct multimodal text encoder (Q4_K_M).",
     ),
     AssetSpec(
         key="mmproj_f16",
         component="mmproj",
         target_kind="models",
-        filename="mmproj-F16.gguf",
+        filename="mmproj-Qwen3-VL-8B-Instruct-F16.gguf",
         url=(
             "https://huggingface.co/unsloth/Qwen3-VL-8B-Instruct-GGUF/"
             "resolve/main/mmproj-F16.gguf"

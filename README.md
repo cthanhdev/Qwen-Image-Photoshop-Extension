@@ -97,8 +97,8 @@ Override any asset URL via `ASSET_URL_<KEY_UPPER>` in `.env` or `--url-override 
 | :--- | :--- | :--- | :--- | :--- |
 | `model-q4km` | `model_q4km` | `models/` (`MODELS_DIR`) | `qwen-image-2.1-turbo-Q4_K_M.gguf` | Flagship DiT denoiser (balanced quality/VRAM) |
 | `model-q3kxl` | `model_q3kxl` | `models/` (`MODELS_DIR`) | `qwen-image-2.1-turbo-Q3_K_XL.gguf` | Compact DiT denoiser for ultra-low VRAM |
-| `llm` | `llm_q4kxl` | `models/` (`MODELS_DIR`) | `Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf` | Multimodal text encoder |
-| `mmproj` | `mmproj_f16` | `models/` (`MODELS_DIR`) | `mmproj-F16.gguf` | Vision projector for editing and multi-reference |
+| `llm` | `llm_q4km` | `models/` (`MODELS_DIR`) | `Qwen3-VL-8B-Instruct-Q4_K_M.gguf` | Multimodal text encoder |
+| `mmproj` | `mmproj_f16` | `models/` (`MODELS_DIR`) | `mmproj-Qwen3-VL-8B-Instruct-F16.gguf` | Vision projector for editing and multi-reference |
 | `vae` | `vae_bf16` | `models/` (`MODELS_DIR`) | `qwen_image_2.1_vae_bf16.safetensors` | Qwen-Image-2.1 VAE |
 | `upscalers` | `upscaler_4x_nmkd_siax_200k` | `models/upscalers/` (`UPSCALERS_DIR`) | `4x_NMKD-Siax_200k.pth` | Default photo-balanced 4x ESRGAN upscaler |
 | `upscalers` | `upscaler_realesrgan_x4plus` | `models/upscalers/` (`UPSCALERS_DIR`) | `RealESRGAN_x4plus.pth` | General photographic 4x ESRGAN upscaler |

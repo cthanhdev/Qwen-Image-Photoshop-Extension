@@ -3,8 +3,8 @@
 # On Windows 16 GB RAM / 4-6 GB VRAM laptops, prefer the Native Windows Portable setup
 # (scripts/setup_portable.ps1) to avoid WSL2 memory overhead.
 #
-# Usage:
-#   docker compose --env-file ../.env -f docker/docker-compose.yml up --build
+# Usage (from repository root):
+#   docker compose --env-file .env -f docker/docker-compose.yml up --build
 
 services:
   qwen-backend:
@@ -35,11 +35,11 @@ services:
     ports:
       - "${BACKEND_PORT:-8765}:${BACKEND_PORT:-8765}"
     volumes:
-      - "${MODELS_DIR:-../models}:/app/models"
-      - "${UPSCALERS_DIR:-../models/upscalers}:/app/models/upscalers"
-      - "${IPC_DIR:-../runtime/ipc}:/app/runtime/ipc"
-      - "${WORK_DIR:-../runtime/jobs}:/app/runtime/jobs"
-      - "${PRESETS_DIR:-../backend/presets}:/app/backend/presets:ro"
+      - "../${MODELS_DIR:-models}:/app/models"
+      - "../${UPSCALERS_DIR:-models/upscalers}:/app/models/upscalers"
+      - "../${IPC_DIR:-runtime/ipc}:/app/runtime/ipc"
+      - "../${WORK_DIR:-runtime/jobs}:/app/runtime/jobs"
+      - "../${PRESETS_DIR:-backend/presets}:/app/backend/presets:ro"
     healthcheck:
       test:
         [
