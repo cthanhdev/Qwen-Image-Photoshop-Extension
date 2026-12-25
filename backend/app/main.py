@@ -27,6 +27,7 @@ from .image_pipeline import (
     has_transparency,
     load_rgba,
     prepare_global_overview,
+    prepare_inpaint_mask_and_init,
     save_rgba,
     wrap_prompt_with_context,
 )
@@ -414,6 +415,35 @@ class BackendService:
                 if extra_path.is_file():
                     ref_images.append(extra_path)
 
+            masked_mode = req.mode in (
+                "generative_fill",
+                "generative_expand",
+                "multi_reference",
+            )
+            draft_init_path: Path | None = None
+            draft_mask_path: Path | None = None
+            draft_strength: float | None = None
+            has_mask_ref = False
+            draft_ref_images: list[Path] = list(ref_images)
+            if (
+                masked_mode
+                and req.local_crop_path
+                and req.local_mask_path
+                and Path(req.local_crop_path).is_file()
+                and Path(req.local_mask_path).is_file()
+            ):
+                draft_init_path, draft_mask_path = prepare_inpaint_mask_and_init(
+                    local_crop_path=Path(req.local_crop_path),
+                    local_mask_path=Path(req.local_mask_path),
+                    target_w=res_plan.draft_w,
+                    target_h=res_plan.draft_h,
+                    out_dir=session_dir / "conditioning",
+                    prefix="draft",
+                )
+                draft_ref_images.append(draft_mask_path)
+                draft_strength = 1.0
+                has_mask_ref = True
+
             wrapped_prompt = wrap_prompt_with_context(
                 prompt=req.prompt,
                 spatial_hint=spatial_hint,
@@ -421,6 +451,7 @@ class BackendService:
                 rgba_prefix=preset.rgba_prefix,
                 rgba_suffix=preset.rgba_suffix,
                 mode=req.mode,
+                has_mask_ref=has_mask_ref,
             )
 
             seeds = self._allocate_seeds(req.seeds, req.num_candidates)
@@ -444,10 +475,13 @@ class BackendService:
                     height=res_plan.draft_h,
                     steps=res_plan.draft_steps,
                     seed=seed,
-                    ref_images=ref_images,
+                    ref_images=draft_ref_images,
                     output_path=out_path,
                     preserve_rgba=effective_preserve_rgba,
                     is_draft=True,
+                    init_image=draft_init_path,
+                    mask_image=draft_mask_path,
+                    strength=draft_strength,
                 )
 
                 base_step = idx * res_plan.draft_steps
@@ -503,6 +537,7 @@ class BackendService:
                 if (session_dir / "global_overview.png").is_file()
                 else req.global_overview_path,
                 "ref_images": [str(p) for p in ref_images],
+                "has_mask_ref": has_mask_ref,
                 "model_preset_id": preset.id,
                 "upscaler_preset_id": req.upscaler_preset_id
                 or self.settings.default_upscaler_preset,
@@ -615,8 +650,39 @@ class BackendService:
             local_mask_path = Path(local_mask_str) if local_mask_str else None
             anchor_bbox = session_data.get("anchor_bbox")
 
-            init_image: Path | None = None
+            masked_mode = mode in (
+                "generative_fill",
+                "generative_expand",
+                "multi_reference",
+            )
+            has_mask_ref = bool(
+                masked_mode
+                and local_crop_path is not None
+                and local_mask_path is not None
+                and local_crop_path.is_file()
+                and local_mask_path.is_file()
+            )
+
+            final_ref_images: list[Path] = [
+                p for p in ref_images if not p.name.endswith("_mask_l.png")
+            ]
+            final_init_path: Path | None = None
+            final_mask_path: Path | None = None
             strength: float | None = None
+
+            if has_mask_ref and local_crop_path is not None and local_mask_path is not None:
+                final_init_path, final_mask_path = prepare_inpaint_mask_and_init(
+                    local_crop_path=local_crop_path,
+                    local_mask_path=local_mask_path,
+                    target_w=res_plan.final_w,
+                    target_h=res_plan.final_h,
+                    out_dir=final_dir / "conditioning",
+                    prefix=f"final_seed_{req.seed}",
+                )
+                final_ref_images.append(final_mask_path)
+                strength = 1.0
+
+            init_image: Path | None = final_init_path
             if req.strict_layout_lock:
                 for cand in session_data.get("candidates", []):
                     if int(cand.get("seed", -1)) == int(req.seed):
@@ -626,6 +692,17 @@ class BackendService:
                             strength = req.layout_lock_strength
                         break
 
+            if req.prompt_override:
+                wrapped_prompt = wrap_prompt_with_context(
+                    prompt=req.prompt_override,
+                    spatial_hint=spatial_hint,
+                    preserve_rgba=preserve_rgba,
+                    rgba_prefix=preset.rgba_prefix,
+                    rgba_suffix=preset.rgba_suffix,
+                    mode=mode,
+                    has_mask_ref=has_mask_ref,
+                )
+
             final_steps = req.final_steps or res_plan.final_steps
             raw_out = final_dir / f"raw_seed_{req.seed}.png"
             gen_req = GenerationRequest(
@@ -634,12 +711,12 @@ class BackendService:
                 height=res_plan.final_h,
                 steps=final_steps,
                 seed=req.seed,
-                ref_images=ref_images,
+                ref_images=final_ref_images,
                 output_path=raw_out,
                 preserve_rgba=preserve_rgba,
                 is_draft=False,
                 init_image=init_image,
-                mask_image=local_mask_path if (local_mask_path and local_mask_path.is_file() and req.strict_layout_lock) else None,
+                mask_image=final_mask_path,
                 strength=strength,
             )
 
