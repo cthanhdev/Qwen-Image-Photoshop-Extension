@@ -273,6 +273,11 @@
         return "[Qwen AI] " + (clean || "Result");
     }
 
+    function isVramSafetyCapEnabled() {
+        var toggle = el("vramSafetyCapToggle");
+        return !!(toggle && toggle.checked);
+    }
+
     function updateStatusHeader(status) {
         state.statusData = status;
         var hw = (status && (status.hardware || status.hw)) || {};
@@ -282,8 +287,12 @@
         var vramLabel = vramMb > 0 ? (" " + (vramMb / 1024).toFixed(1) + "G") : "";
         setText("gpuProfileBadge", String(profName) + vramLabel);
 
-        var maxDim = prof.max_render_dim || status.max_render_dim || 0;
-        setText("maxResBadge", maxDim ? ("Cap: " + String(maxDim) + "px") : "Cap: --");
+        var safeDim = prof.vram_safety_max_dim || prof.max_render_dim || 0;
+        if (isVramSafetyCapEnabled() && safeDim) {
+            setText("maxResBadge", "VRAM Cap: " + String(safeDim) + "px");
+        } else {
+            setText("maxResBadge", "Model: 2K");
+        }
     }
 
     function populatePresets(presets) {
@@ -321,23 +330,41 @@
     }
 
     function renderResolutionPlanText(plan, maskW, maskH) {
+        var warnEl = el("vramWarningBanner");
         if (!plan) {
             if (maskW && maskH) {
                 setText("resolutionPlanBadge", "Selection: " + String(maskW) + "x" + String(maskH));
             } else {
                 setText("resolutionPlanBadge", "No selection (full canvas)");
             }
+            if (warnEl) {
+                warnEl.textContent = "";
+                addClass(warnEl, "hidden");
+            }
             return;
         }
         var finalW = plan.final_w || maskW;
         var finalH = plan.final_h || maskH;
-        var summary = "Mask: " + String(maskW) + "x" + String(maskH) + " -> Final " + String(finalW) + "x" + String(finalH);
+        var tierLabel = plan.tier ? ("Tier " + String(plan.tier) + " ") : "";
+        var summary = "Mask: " + String(maskW) + "x" + String(maskH) + " -> " + tierLabel + "(" + String(finalW) + "x" + String(finalH);
         if (plan.needs_upscale) {
-            summary += " + Auto Upscale";
-        } else if (plan.zone === "zone1_pad_to_floor") {
-            summary += " (Padded)";
+            summary += " + Auto Upscale)";
+        } else if (plan.downscale_fit) {
+            summary += ", Downscale)";
+        } else {
+            summary += ", 1:1)";
         }
         setText("resolutionPlanBadge", summary);
+
+        if (warnEl) {
+            if (plan.vram_warning) {
+                warnEl.textContent = String(plan.vram_warning);
+                removeClass(warnEl, "hidden");
+            } else {
+                warnEl.textContent = "";
+                addClass(warnEl, "hidden");
+            }
+        }
     }
 
     function requestPlanPreview() {
@@ -367,6 +394,7 @@
             doc_h: ctx.docHeight,
             bbox: bounds,
             hardware_profile: el("hardwareProfileSelect").value || "auto",
+            vram_safety_cap: isVramSafetyCapEnabled(),
             padding_ratio: padPct / 100.0,
             draft_steps: parseInt(el("draftStepsInput").value, 10) || 4,
             final_steps: parseInt(el("finalStepsInput").value, 10) || 8
@@ -668,6 +696,7 @@
                 model_preset: adv.modelPreset,
                 upscaler_preset: adv.upscalerPreset,
                 hardware_profile: adv.hardwareProfile,
+                vram_safety_cap: isVramSafetyCapEnabled(),
                 draft_steps: adv.draftSteps,
                 final_steps: adv.finalSteps,
                 padding_ratio: adv.paddingRatio,
@@ -736,7 +765,8 @@
             grain_match: adv.grainMatch,
             final_steps: adv.finalSteps,
             upscaler_preset: adv.upscalerPreset,
-            hardware_profile: adv.hardwareProfile
+            hardware_profile: adv.hardwareProfile,
+            vram_safety_cap: isVramSafetyCapEnabled()
         };
 
         startJobProgressPolling(jobId);
@@ -904,6 +934,12 @@
         el("advancedToggleBtn").onclick = toggleAdvancedDrawer;
         el("hardwareProfileSelect").onchange = requestPlanPreview;
         el("contextPaddingInput").onchange = requestPlanPreview;
+        el("vramSafetyCapToggle").onchange = function () {
+            if (state.statusData) {
+                updateStatusHeader(state.statusData);
+            }
+            requestPlanPreview();
+        };
         el("freeVramBtn").onclick = handleFreeVram;
         el("stopBackendBtn").onclick = handleStopBackend;
 

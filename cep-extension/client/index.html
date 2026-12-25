@@ -46,6 +46,7 @@
         <span id="resolutionPlanBadge" class="plan-badge">Ready - refresh document context</span>
         <button id="refreshCtxBtn" type="button" class="ps-btn-icon" title="Refresh Document Context">&#8635;</button>
       </div>
+      <div id="vramWarningBanner" class="vram-warning hidden"></div>
     </section>
 
     <!-- Multilingual Prompt Input -->
@@ -220,6 +221,13 @@
           <label class="toggle-inline">
             <input type="checkbox" id="lockAlphaToggle" />
             <span>Lock Original Alpha</span>
+          </label>
+        </div>
+
+        <div class="form-row">
+          <label class="toggle-inline" title="Cap render tier to hardware-recommended VRAM ceiling instead of full model 2K">
+            <input type="checkbox" id="vramSafetyCapToggle" />
+            <span>VRAM Safety Cap (Opt-in)</span>
           </label>
         </div>
 

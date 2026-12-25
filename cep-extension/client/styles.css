@@ -695,3 +695,14 @@ select {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.vram-warning {
+  margin-top: 5px;
+  padding: 5px 7px;
+  font-size: 10px;
+  line-height: 1.35;
+  color: #ffd27d;
+  background-color: #3d311c;
+  border: 1px solid #8a6423;
+  border-radius: 3px;
+}
