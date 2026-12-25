@@ -83,3 +83,8 @@
 - **Status**: Accepted
 - **Decision**: For all masked editing modes (`generative_fill`, `generative_expand`, `multi_reference`) across both Stage 1 Draft and Stage 2 Final runs, generate exact-resolution `init_image` (32-bit RGBA) and `mask_image` (8-bit grayscale `L`, `255` = regenerate, `0` = keep untouched) via `prepare_inpaint_mask_and_init`. Pass them to `stable-diffusion.cpp` both as latent inpaint conditioning (`-i`, `--mask`, `--strength 1.0`, or `layout_lock_strength` when `strict_layout_lock=true`) and as a visual mask reference (`-r`) paired with explicit white/black prompt guidance.
 - **Rationale**: Ensures the model directly sees and composes inside arbitrary shapes (concave stars, interior donut holes, disjoint islands, feathered curves) instead of only relying on post-hoc zero-bleed alpha clipping.
+
+## DEC-016: Auto Selection/Layer-Mask Capture, Cosplay Style Presets, and Rounded Studio UI
+- **Status**: Accepted
+- **Decision**: Redesign the strict ES5 CEP panel around a rounded dark cosplay/photo/anime studio layout (cards, pill chips, violet-indigo primary CTA, collapsed Extra References and Advanced accordions). On clicking the primary action (`Generative Fill`), automatically refresh live document context and capture either active **Selection** or active **Layer Mask** plus the **Full-Canvas Overview** without requiring manual reference uploads. Add one-tap cosplay/photo style chips (`Match Original`, `Cosplay Photo`, `Anime / 2.5D`, `Cinematic`, `Magic VFX`).
+- **Rationale**: Eliminates manual layer-adding friction, aligns the panel aesthetics with cosplay/anime retouching workflows, and keeps full multi-reference and advanced pro controls cleanly accessible on demand.
