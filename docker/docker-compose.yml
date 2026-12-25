@@ -1,0 +1,61 @@
+# OPTIONAL Docker Compose stack for the Qwen-Image Local Backend service.
+# Intended ONLY for 32 GB+ RAM workstations, Linux hosts, or dedicated LAN GPU servers.
+# On Windows 16 GB RAM / 4-6 GB VRAM laptops, prefer the Native Windows Portable setup
+# (scripts/setup_portable.ps1) to avoid WSL2 memory overhead.
+#
+# Usage:
+#   docker compose --env-file ../.env -f docker/docker-compose.yml up --build
+
+services:
+  qwen-backend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        CUDA_BASE_IMAGE: ${CUDA_BASE_IMAGE:-nvidia/cuda:12.4.1-devel-ubuntu22.04}
+        CUDA_RUNTIME_IMAGE: ${CUDA_RUNTIME_IMAGE:-nvidia/cuda:12.4.1-runtime-ubuntu22.04}
+        ENABLE_CUDA: ${ENABLE_CUDA:-ON}
+    image: qwen-image-photoshop-backend:local
+    restart: unless-stopped
+    environment:
+      BACKEND_HOST: ${BACKEND_HOST:-0.0.0.0}
+      BACKEND_PORT: ${BACKEND_PORT:-8765}
+      MODELS_DIR: /app/models
+      UPSCALERS_DIR: /app/models/upscalers
+      SD_BIN_DIR: /app/bin/stable-diffusion.cpp
+      SD_CLI_BIN: ${SD_CLI_BIN:-sd-cli}
+      SD_SERVER_BIN: ${SD_SERVER_BIN:-sd-server}
+      IPC_DIR: /app/runtime/ipc
+      WORK_DIR: /app/runtime/jobs
+      PRESETS_DIR: /app/backend/presets
+      HARDWARE_PROFILE: ${HARDWARE_PROFILE:-auto}
+      DEFAULT_MODEL_PRESET: ${DEFAULT_MODEL_PRESET:-qwen-image-2.1-turbo-q4km}
+      DEFAULT_UPSCALER_PRESET: ${DEFAULT_UPSCALER_PRESET:-4x-nmkd-siax-200k}
+      SD_SERVER_IDLE_UNLOAD_SEC: ${SD_SERVER_IDLE_UNLOAD_SEC:-60}
+    ports:
+      - "${BACKEND_PORT:-8765}:${BACKEND_PORT:-8765}"
+    volumes:
+      - "${MODELS_DIR:-../models}:/app/models"
+      - "${UPSCALERS_DIR:-../models/upscalers}:/app/models/upscalers"
+      - "${IPC_DIR:-../runtime/ipc}:/app/runtime/ipc"
+      - "${WORK_DIR:-../runtime/jobs}:/app/runtime/jobs"
+      - "${PRESETS_DIR:-../backend/presets}:/app/backend/presets:ro"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import os, urllib.request; port = os.environ.get('BACKEND_PORT', '8765'); urllib.request.urlopen('http://127.0.0.1:' + port + '/health', timeout=3)"
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: ${NVIDIA_GPU_COUNT:-all}
+              capabilities: [gpu]
