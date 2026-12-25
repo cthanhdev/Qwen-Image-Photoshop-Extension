@@ -12,6 +12,7 @@ AIMode = Literal[
     "global_edit",
     "multi_reference",
     "text_to_image",
+    "create_asset",
 ]
 
 JobState = Literal["queued", "running", "completed", "failed", "cancelled"]
@@ -192,8 +193,8 @@ class DraftRequest(BaseModel):
 
     @model_validator(mode="after")
     def _derive_seeds_from_base(self) -> "DraftRequest":
-        if self.mode == "text_to_image" and not self.prompt.strip():
-            raise ValueError("prompt is required for text_to_image mode")
+        if self.mode in ("text_to_image", "create_asset") and not self.prompt.strip():
+            raise ValueError(f"prompt is required for {self.mode} mode")
         if self.seeds is None and self.seed is not None and self.seed >= 0:
             self.seeds = [self.seed + i for i in range(self.num_candidates)]
         return self

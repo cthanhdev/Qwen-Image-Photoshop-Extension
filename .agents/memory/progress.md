@@ -25,8 +25,9 @@
 - [x] Eliminated CEP 12 ExtendScript error 38 by removing `#include "json2.js"` from `host/main.jsx` (self-contained ES3 JSON polyfill, recursive folder creation, `UnitValue` crop bounds, auto `$.evalFile` bootstrap with real error surfacing) and added the **`Check Input`** visual inspector card (Local Crop, Mask Shape, Full Overview).
 - [x] Fixed `storeCurrentSelection` switching Photoshop active channels to `__qwen_ai_last_sel__` (**PR #12**): restored RGB composite channels & cleaned up temporary alpha channel after preview/import.
 - [x] Fixed all 4 empirically verified `Qwen-Image-2.1-Turbo` inpaint/draft issues (`DEC-017`): gray-hole `<image1>`/`<image2>` conditioning, full 8-step turbo draft sigmas, `selection_bbox` double-padding fix, smart `--vae-tiling` (`> 640px`), empty-prompt Auto-Remove, calm matte studio UI with Quick Prompts + Click-to-Zoom Lightbox modal, and verified with a 4-scenario real-inference benchmark (`0 px` exterior bleed across all masked edits, `82.5%` transparent RGBA generation).
+- [x] Implemented mask-free **`Create Asset`** mode (**PR #14**, `DEC-018`): dedicated `create_asset` backend pipeline (Text-only & Text + 1..10 explicit refs, default native 32-bit RGBA), 2-tab CEP panel (`Edit / Fill` | `Create Asset`) with 6 asset presets, checkerboard draft/lightbox previews, selectable `0.5K`/`1K`/`1.5K`/`2K` + aspect ratio, centered maskless ExtendScript import (or new doc if none open), unit/integration tests (`48/48 pytest`, `validate_cep` 120/133 IDs), and live smoke verification (`74.6%` transparent Text-only icon, `90.9%` transparent Text+Image sticker).
 
 ## Next Steps
 
-- [ ] Test live Photoshop round-trip (Draft -> Lightbox Zoom -> Apply Final HQ -> Layer Group mask insertion) with updated panel and backend.
-- [ ] Optional: expose configurable `mask_hole` / tile-size overrides or prompt rewriting helper if users request further tuning.
+- [ ] Test live Photoshop round-trip across both tabs (`Edit / Fill` auto-remove + `Create Asset` Text/Text+Image centered RGBA insert).
+- [ ] Optional: add Smart Object conversion toggle on imported transparent assets or expose configurable tile-size overrides if users request further tuning.

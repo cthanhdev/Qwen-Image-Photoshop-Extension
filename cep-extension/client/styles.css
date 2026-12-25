@@ -103,6 +103,91 @@ html, body {
   margin-left: 6px;
 }
 
+/* 2-Tab Mode Switcher */
+.mode-tabs {
+  display: -webkit-flex;
+  display: flex;
+  background-color: #17181c;
+  border: 1px solid #30333e;
+  border-radius: 10px;
+  padding: 3px;
+  margin-bottom: 10px;
+}
+
+.mode-tab {
+  -webkit-flex: 1 1 50%;
+  flex: 1 1 50%;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 6px 8px;
+  background-color: transparent;
+  color: #9ba2b6;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+}
+
+.mode-tab:hover {
+  color: #e4e7f0;
+}
+
+.mode-tab.active {
+  background-color: #2c2f3b;
+  border-color: #414658;
+  color: #f4f6fb;
+}
+
+/* Create Asset Controls */
+.asset-chip.active {
+  background-color: #6d5ce7;
+  border-color: #8273ed;
+  color: #ffffff;
+}
+
+.asset-refs-box {
+  margin-top: 2px;
+  margin-bottom: 8px;
+}
+
+.asset-refs-head {
+  margin-bottom: 5px;
+}
+
+.mini-label-auto {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #969cb0;
+}
+
+.asset-refs-btns {
+  display: -webkit-flex;
+  display: flex;
+}
+
+.asset-refs-btns .btn-subtle-sm {
+  margin-left: 4px;
+}
+
+.asset-config-row {
+  display: -webkit-flex;
+  display: flex;
+  -webkit-justify-content: space-between;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.asset-config-col {
+  width: 48.5%;
+}
+
+.asset-rgba-row {
+  margin-bottom: 4px;
+}
+
 /* Matte Studio Cards */
 .studio-card {
   background-color: #262830;
@@ -434,6 +519,27 @@ html, body {
   width: 100%;
   padding-top: 100%;
   background-color: #18191e;
+}
+
+.draft-thumb-wrap.is-rgba,
+.lightbox-viewport.is-rgba {
+  background-color: #292b34;
+  background-image:
+    -webkit-linear-gradient(45deg, #202229 25%, transparent 25%),
+    -webkit-linear-gradient(-45deg, #202229 25%, transparent 25%),
+    -webkit-linear-gradient(45deg, transparent 75%, #202229 75%),
+    -webkit-linear-gradient(-45deg, transparent 75%, #202229 75%);
+  background-image:
+    linear-gradient(45deg, #202229 25%, transparent 25%),
+    linear-gradient(-45deg, #202229 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #202229 75%),
+    linear-gradient(-45deg, transparent 75%, #202229 75%);
+  background-size: 14px 14px;
+  background-position: 0 0, 0 7px, 7px -7px, -7px 0;
+}
+
+.draft-thumb-wrap.is-rgba .draft-thumb {
+  object-fit: contain;
 }
 
 .draft-thumb {

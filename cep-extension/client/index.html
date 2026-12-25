@@ -21,31 +21,97 @@
       </div>
     </header>
 
+    <!-- Clean 2-Tab Mode Switcher -->
+    <nav class="mode-tabs" role="tablist" aria-label="Workspace Mode">
+      <button id="tabEditBtn" type="button" class="mode-tab active" role="tab" aria-selected="true">Edit / Fill</button>
+      <button id="tabAssetBtn" type="button" class="mode-tab" role="tab" aria-selected="false">Create Asset</button>
+    </nav>
+
     <!-- Primary Prompt & Action Card -->
     <section class="studio-card hero-card">
       <textarea id="promptInput" class="prompt-textarea" rows="3" placeholder="Leave empty to remove selected object, or describe what to fill..."></textarea>
 
-      <!-- Simple One-Click Quick Prompts -->
-      <div class="row-group">
-        <span class="mini-label">Quick</span>
-        <div id="quickPromptRow" class="chip-row">
-          <button id="quickPromptRemove" type="button" class="chip-btn quick-chip" data-quick="remove">Remove</button>
-          <button id="quickPromptCleanBg" type="button" class="chip-btn quick-chip" data-quick="clean_bg">Clean BG</button>
-          <button id="quickPromptBokeh" type="button" class="chip-btn quick-chip" data-quick="soft_bokeh">Soft Bokeh</button>
-          <button id="quickPromptLight" type="button" class="chip-btn quick-chip" data-quick="fix_light">Fix Light</button>
-          <button id="quickPromptAura" type="button" class="chip-btn quick-chip" data-quick="magic_glow">Magic Glow</button>
+      <!-- Edit / Fill Controls -->
+      <div id="editControlsWrap">
+        <!-- Simple One-Click Quick Prompts -->
+        <div class="row-group">
+          <span class="mini-label">Quick</span>
+          <div id="quickPromptRow" class="chip-row">
+            <button id="quickPromptRemove" type="button" class="chip-btn quick-chip" data-quick="remove">Remove</button>
+            <button id="quickPromptCleanBg" type="button" class="chip-btn quick-chip" data-quick="clean_bg">Clean BG</button>
+            <button id="quickPromptBokeh" type="button" class="chip-btn quick-chip" data-quick="soft_bokeh">Soft Bokeh</button>
+            <button id="quickPromptLight" type="button" class="chip-btn quick-chip" data-quick="fix_light">Fix Light</button>
+            <button id="quickPromptAura" type="button" class="chip-btn quick-chip" data-quick="magic_glow">Magic Glow</button>
+          </div>
+        </div>
+
+        <!-- Calm Style Chips -->
+        <div class="row-group">
+          <span class="mini-label">Style</span>
+          <div id="styleChipsRow" class="chip-row">
+            <button id="styleChipMatch" type="button" class="chip-btn style-chip active" data-style="match">Original</button>
+            <button id="styleChipCosplay" type="button" class="chip-btn style-chip" data-style="cosplay_photo">Cosplay</button>
+            <button id="styleChipAnime" type="button" class="chip-btn style-chip" data-style="anime">Anime</button>
+            <button id="styleChipCinematic" type="button" class="chip-btn style-chip" data-style="cinematic">Cinematic</button>
+            <button id="styleChipVfx" type="button" class="chip-btn style-chip" data-style="magic_vfx">VFX</button>
+          </div>
         </div>
       </div>
 
-      <!-- Calm Style Chips -->
-      <div class="row-group">
-        <span class="mini-label">Style</span>
-        <div id="styleChipsRow" class="chip-row">
-          <button id="styleChipMatch" type="button" class="chip-btn style-chip active" data-style="match">Original</button>
-          <button id="styleChipCosplay" type="button" class="chip-btn style-chip" data-style="cosplay_photo">Cosplay</button>
-          <button id="styleChipAnime" type="button" class="chip-btn style-chip" data-style="anime">Anime</button>
-          <button id="styleChipCinematic" type="button" class="chip-btn style-chip" data-style="cinematic">Cinematic</button>
-          <button id="styleChipVfx" type="button" class="chip-btn style-chip" data-style="magic_vfx">VFX</button>
+      <!-- Create Asset (Mask-Free RGBA) Controls -->
+      <div id="assetControlsWrap" class="hidden">
+        <div class="row-group">
+          <span class="mini-label">Preset</span>
+          <div id="assetStyleRow" class="chip-row">
+            <button id="assetChipIcon" type="button" class="chip-btn asset-chip" data-asset-style="icon_3d">3D Icon</button>
+            <button id="assetChipFlat" type="button" class="chip-btn asset-chip" data-asset-style="icon_flat">Flat Icon</button>
+            <button id="assetChipSticker" type="button" class="chip-btn asset-chip" data-asset-style="sticker">Sticker</button>
+            <button id="assetChipProp" type="button" class="chip-btn asset-chip" data-asset-style="cosplay_prop">Cosplay Prop</button>
+            <button id="assetChipVfx" type="button" class="chip-btn asset-chip" data-asset-style="vfx_overlay">VFX Overlay</button>
+            <button id="assetChipExtract" type="button" class="chip-btn asset-chip" data-asset-style="extract">Extract Subject</button>
+          </div>
+        </div>
+
+        <div id="assetRefsWrap" class="asset-refs-box">
+          <div class="card-row space-between asset-refs-head">
+            <span class="mini-label-auto">Input Images (<span id="assetRefCount">0</span>/10)</span>
+            <div class="asset-refs-btns">
+              <button id="assetAddFileBtn" type="button" class="btn-subtle-sm">+ File</button>
+              <button id="assetAddLayerBtn" type="button" class="btn-subtle-sm">+ Layer</button>
+              <button id="assetClearRefsBtn" type="button" class="btn-subtle-sm btn-ghost">Clear</button>
+            </div>
+          </div>
+          <div id="assetRefTray" class="ref-tray">
+            <span class="ref-empty">Optional — leave empty for pure Text-to-Image</span>
+          </div>
+        </div>
+
+        <div class="asset-config-row">
+          <div class="asset-config-col">
+            <label for="assetTierSelect" class="form-label">Final Size</label>
+            <select id="assetTierSelect" class="ps-select">
+              <option value="0.5K">0.5K (512px)</option>
+              <option value="1K" selected="selected">1K (1024px)</option>
+              <option value="1.5K">1.5K (1536px)</option>
+              <option value="2K">2K Max (2048px)</option>
+            </select>
+          </div>
+          <div class="asset-config-col">
+            <label for="assetAspectSelect" class="form-label">Aspect</label>
+            <select id="assetAspectSelect" class="ps-select">
+              <option value="1:1" selected="selected">1:1</option>
+              <option value="3:4">3:4</option>
+              <option value="4:3">4:3</option>
+              <option value="16:9">16:9</option>
+              <option value="9:16">9:16</option>
+            </select>
+          </div>
+        </div>
+        <div class="asset-rgba-row">
+          <label class="toggle-inline" title="Generate with native Qwen-Image-2.1 32-bit RGBA transparent background">
+            <input type="checkbox" id="assetRgbaToggle" checked="checked" />
+            <span>Transparent PNG (RGBA)</span>
+          </label>
         </div>
       </div>
 
@@ -71,21 +137,21 @@
       </div>
       <div id="draftGrid" class="draft-grid">
         <div id="draftCard0" class="draft-card" data-index="0" title="Click to inspect full size">
-          <div class="draft-thumb-wrap">
+          <div id="draftThumbWrap0" class="draft-thumb-wrap">
             <img id="draftImg0" class="draft-thumb" alt="Result 1" src="" />
             <span id="draftCheck0" class="draft-check" title="Select without zooming">&#10003;</span>
             <span id="draftSeed0" class="seed-tag">--</span>
           </div>
         </div>
         <div id="draftCard1" class="draft-card" data-index="1" title="Click to inspect full size">
-          <div class="draft-thumb-wrap">
+          <div id="draftThumbWrap1" class="draft-thumb-wrap">
             <img id="draftImg1" class="draft-thumb" alt="Result 2" src="" />
             <span id="draftCheck1" class="draft-check" title="Select without zooming">&#10003;</span>
             <span id="draftSeed1" class="seed-tag">--</span>
           </div>
         </div>
         <div id="draftCard2" class="draft-card" data-index="2" title="Click to inspect full size">
-          <div class="draft-thumb-wrap">
+          <div id="draftThumbWrap2" class="draft-thumb-wrap">
             <img id="draftImg2" class="draft-thumb" alt="Result 3" src="" />
             <span id="draftCheck2" class="draft-check" title="Select without zooming">&#10003;</span>
             <span id="draftSeed2" class="seed-tag">--</span>
@@ -137,7 +203,7 @@
     </section>
 
     <!-- Collapsed Extra References Accordion -->
-    <section class="accordion-card">
+    <section id="refsAccordion" class="accordion-card">
       <button id="refsToggleBtn" type="button" class="accordion-header" aria-expanded="false">
         <span><span id="refsChevron" class="chevron">&#9656;</span> Extra References (<span id="refCountLabel">0</span>/<span id="refMaxLabel">10</span>)</span>
       </button>

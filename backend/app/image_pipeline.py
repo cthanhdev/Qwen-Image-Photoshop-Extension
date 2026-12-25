@@ -628,7 +628,18 @@ def wrap_prompt_with_context(
     use_hole_ref = bool(has_masked_hole_ref or has_mask_ref)
     parts: list[str] = []
 
-    if use_hole_ref:
+    if mode == "create_asset":
+        if extra_ref_count == 1 and "<image1>" not in base:
+            parts.append(f"Using <image1> as reference, {base}" if base else "Using <image1> as reference.")
+        elif extra_ref_count > 1 and "<image1>" not in base:
+            parts.append(
+                f"Using reference images <image1> through <image{extra_ref_count}>, {base}"
+                if base
+                else f"Combine reference images <image1> through <image{extra_ref_count}>."
+            )
+        elif base:
+            parts.append(base)
+    elif use_hole_ref:
         if mode == "generative_expand":
             if not base or is_remove_intent(base):
                 parts.append(

@@ -462,3 +462,94 @@ def test_empty_prompt_auto_remove_and_no_double_padding(tmp_path: Path) -> None:
             },
         )
         assert t2i_res.status_code == 422
+
+
+def test_create_asset_mask_free_text_and_image_rgba_end_to_end(tmp_path: Path) -> None:
+    """Verify `create_asset` runs strictly mask-free for Text-only and Text+Image RGBA."""
+    settings = _make_settings(tmp_path)
+    runner = _DeterministicMockRunner()
+    app = create_app(settings=settings, runner=runner, start_ipc=False)
+
+    ref_path = tmp_path / "input_prop.png"
+    Image.fromarray(np.full((256, 256, 4), [220, 120, 80, 255], dtype=np.uint8), mode="RGBA").save(ref_path)
+
+    with TestClient(app) as client:
+        # Empty prompt rejected for create_asset.
+        empty_res = client.post(
+            "/jobs/draft",
+            json={"mode": "create_asset", "prompt": "  ", "doc_w": 1024, "doc_h": 1024},
+        )
+        assert empty_res.status_code == 422
+
+        # 1) Pure Text-to-Image RGBA asset (no mask, no refs)
+        d1 = client.post(
+            "/jobs/draft",
+            json={
+                "mode": "create_asset",
+                "prompt": "glowing sapphire badge icon",
+                "doc_w": 1024,
+                "doc_h": 1024,
+                "width": 1024,
+                "height": 1024,
+                "padding_ratio": 0.0,
+                "ref_images": [],
+                "preserve_rgba": True,
+                "num_candidates": 2,
+                "seed": 50,
+            },
+        )
+        assert d1.status_code == 200
+        d1_body = d1.json()
+        assert d1_body["anchor_bbox"] is None
+        assert d1_body["preserve_rgba"] is True
+        c1 = runner.calls[0]
+        assert c1["init_image"] is None
+        assert c1["mask_image"] is None
+        assert c1["ref_images"] == []
+        assert c1["preserve_rgba"] is True
+        assert "alpha channel" in c1["prompt"].lower()
+
+        f1 = client.post(
+            "/jobs/final",
+            json={"session_id": d1_body["session_id"], "seed": 50, "hardware_profile": "high"},
+        )
+        assert f1.status_code == 200
+        f1_body = f1.json()
+        assert f1_body["composite_applied"] is False
+        assert f1_body["anchor_bbox"] is None
+        assert f1_body["preserve_rgba"] is True
+        assert (f1_body["width"], f1_body["height"]) == (1024, 1024)
+        with Image.open(f1_body["output_path"]) as im:
+            assert im.mode == "RGBA"
+            assert im.size == (1024, 1024)
+
+        # 2) Text + Image RGBA asset (no mask, 1 ref image)
+        d2 = client.post(
+            "/jobs/draft",
+            json={
+                "mode": "create_asset",
+                "prompt": "stylized 3D game icon version",
+                "doc_w": 1024,
+                "doc_h": 1024,
+                "width": 1024,
+                "height": 1024,
+                "ref_images": [str(ref_path)],
+                "preserve_rgba": True,
+                "num_candidates": 1,
+                "seed": 77,
+            },
+        )
+        assert d2.status_code == 200
+        c2 = runner.calls[-1]
+        assert c2["init_image"] is None
+        assert c2["mask_image"] is None
+        assert c2["ref_images"] == [str(ref_path)]
+        assert "Using <image1> as reference" in c2["prompt"]
+
+        f2 = client.post(
+            "/jobs/final",
+            json={"session_id": d2.json()["session_id"], "seed": 77, "hardware_profile": "high"},
+        )
+        assert f2.status_code == 200
+        assert f2.json()["composite_applied"] is False
+        assert runner.calls[-1]["ref_images"] == [str(ref_path)]

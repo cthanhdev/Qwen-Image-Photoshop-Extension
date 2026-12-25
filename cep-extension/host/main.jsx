@@ -998,6 +998,124 @@ if (typeof JSON !== "object") {
         }
     }
 
+    function performAssetImportInternal(pngPath, groupName, varLabel) {
+        return withPixelRulers(function () {
+            var targetDoc = app.activeDocument;
+            var imgFile = new File(pngPath);
+            var grpName = groupName ? String(groupName) : "[Qwen Asset] Result";
+            var group = findLayerGroup(targetDoc, grpName);
+            if (!group) {
+                group = targetDoc.layerSets.add();
+                group.name = grpName;
+            }
+
+            /* Never attach a Layer Mask or read selection for mask-free transparent assets. */
+            var srcDoc = app.open(imgFile);
+            app.activeDocument = srcDoc;
+            var srcLayer = srcDoc.layers[0];
+            if (srcLayer.isBackgroundLayer) {
+                srcLayer.isBackgroundLayer = false;
+            }
+            var newLayer = srcLayer.duplicate(targetDoc, ElementPlacement.PLACEATBEGINNING);
+            srcDoc.close(SaveOptions.DONOTSAVECHANGES);
+
+            app.activeDocument = targetDoc;
+            newLayer.move(group, ElementPlacement.INSIDE);
+
+            /* Center the imported RGBA asset on the active document canvas. */
+            var docW = Math.round(unitToPx(targetDoc.width));
+            var docH = Math.round(unitToPx(targetDoc.height));
+            var lb = newLayer.bounds;
+            var lx1 = unitToPx(lb[0]);
+            var ly1 = unitToPx(lb[1]);
+            var lx2 = unitToPx(lb[2]);
+            var ly2 = unitToPx(lb[3]);
+            var layerW = lx2 - lx1;
+            var layerH = ly2 - ly1;
+            var tx = Math.round((docW - layerW) / 2);
+            var ty = Math.round((docH - layerH) / 2);
+            var dx = tx - Math.round(lx1);
+            var dy = ty - Math.round(ly1);
+            if (dx !== 0 || dy !== 0) {
+                newLayer.translate(new UnitValue(dx, "px"), new UnitValue(dy, "px"));
+            }
+
+            var count = group.artLayers.length;
+            var label = varLabel ? String(varLabel) : ("Asset " + String(count));
+            newLayer.name = label;
+
+            var i;
+            var activeIdx = 0;
+            for (i = 0; i < group.artLayers.length; i++) {
+                var item = group.artLayers[i];
+                if (item === newLayer) {
+                    item.visible = true;
+                    activeIdx = i;
+                } else {
+                    item.visible = false;
+                }
+            }
+            targetDoc.activeLayer = newLayer;
+            restoreRgbChannels(targetDoc);
+
+            return toJson({
+                ok: true,
+                createdNewDoc: false,
+                groupName: grpName,
+                varLabel: label,
+                activeIndex: activeIdx,
+                totalVariations: group.artLayers.length,
+                hasGroupMask: false
+            });
+        });
+    }
+
+    function importTransparentAssetSafe(pngPath, groupName, varLabel) {
+        try {
+            var imgFile = new File(pngPath);
+            if (!imgFile.exists) {
+                return errorJson("Asset PNG not found: " + pngPath);
+            }
+            if (!app.documents.length) {
+                var newDoc = app.open(imgFile);
+                app.activeDocument = newDoc;
+                var baseLayer = newDoc.layers[0];
+                if (baseLayer.isBackgroundLayer) {
+                    baseLayer.isBackgroundLayer = false;
+                }
+                var docLabel = varLabel ? String(varLabel) : "Asset 1";
+                baseLayer.name = docLabel;
+                restoreRgbChannels(newDoc);
+                return toJson({
+                    ok: true,
+                    createdNewDoc: true,
+                    groupName: "",
+                    varLabel: docLabel,
+                    activeIndex: 0,
+                    totalVariations: 1,
+                    hasGroupMask: false
+                });
+            }
+            global.__qwenPendingAsset = {
+                pngPath: pngPath,
+                groupName: groupName,
+                varLabel: varLabel,
+                resultJson: ""
+            };
+            global.__qwenRunPendingAsset = function () {
+                var p = global.__qwenPendingAsset;
+                p.resultJson = performAssetImportInternal(p.pngPath, p.groupName, p.varLabel);
+            };
+            app.activeDocument.suspendHistory("Qwen AI: " + String(varLabel || "Asset"), "$.global.__qwenRunPendingAsset()");
+            var out = global.__qwenPendingAsset.resultJson;
+            global.__qwenPendingAsset = null;
+            return out || errorJson("Asset import produced no result");
+        } catch (err) {
+            global.__qwenPendingAsset = null;
+            return errorJson("importTransparentAsset failed: " + err);
+        }
+    }
+
     function switchVariation(groupName, targetIndex) {
         try {
             if (!app.documents.length) {
@@ -1084,6 +1202,7 @@ if (typeof JSON !== "object") {
         exportDualViewAssets: exportDualViewAssets,
         exportActiveLayerAsRef: exportActiveLayerAsRef,
         importFinalResult: importFinalResultSafe,
+        importTransparentAsset: importTransparentAssetSafe,
         switchVariation: switchVariation,
         getVariationList: getVariationList,
         browseImageFile: browseImageFile

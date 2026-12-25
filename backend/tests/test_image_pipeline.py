@@ -432,3 +432,38 @@ def test_is_remove_intent_and_wrap_prompt_explicit_image_roles() -> None:
     assert "inside the solid gray masked region, glowing red lantern" in fill_wrapped
     assert "<image2>" in fill_wrapped
     assert "<image3> through <image4>" in fill_wrapped
+
+
+def test_wrap_prompt_create_asset_mode() -> None:
+    prefix = "This is an RGBA image with transparency."
+    suffix = "The image has alpha channel and the background is transparent."
+
+    t2i_rgba = wrap_prompt_with_context(
+        "cute chibi sword icon",
+        preserve_rgba=True,
+        rgba_prefix=prefix,
+        rgba_suffix=suffix,
+        mode="create_asset",
+        extra_ref_count=0,
+    )
+    assert t2i_rgba == f"{prefix} cute chibi sword icon {suffix}"
+
+    one_ref = wrap_prompt_with_context(
+        "turn into a 3D glossy icon",
+        preserve_rgba=True,
+        rgba_prefix=prefix,
+        rgba_suffix=suffix,
+        mode="create_asset",
+        extra_ref_count=1,
+    )
+    assert "Using <image1> as reference, turn into a 3D glossy icon" in one_ref
+    assert one_ref.startswith(prefix) and one_ref.endswith(suffix)
+
+    multi_ref = wrap_prompt_with_context(
+        "combine as a sticker badge",
+        preserve_rgba=False,
+        mode="create_asset",
+        extra_ref_count=3,
+    )
+    assert multi_ref.startswith("Using reference images <image1> through <image3>,")
+    assert "solid gray" not in multi_ref
