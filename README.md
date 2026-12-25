@@ -116,19 +116,31 @@ python scripts\download_assets.py --list
 
 ## Hardware Profile Tuning
 
-Set `HARDWARE_PROFILE=auto` in `.env` (default) to detect GPU/VRAM automatically, or pin a specific tier:
+Set `HARDWARE_PROFILE=auto` in `.env` (default) to detect GPU/VRAM automatically, or pin a specific tier. **Hardware profiles control engine mode and memory/offload flags ONLY — by default, render resolution is 100% mask-driven up to Qwen-Image 2.1's native 2K ceiling (`2048×2048` / `2752×1536`).**
 
-| Profile | VRAM Tier | Engine Mode | Draft Dim | Max Render Dim | Default Flags | Notes |
+| Profile | VRAM Tier | Engine Mode | Draft Tier | Recommended Safe Dim (Opt-in Cap) | Default Flags | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `ultra_low` | `<= 6 GB` (or CPU fallback) | `sd-cli` (on-demand) | `512px` | `1024px` | `--diffusion-fa --offload-to-cpu --clip-on-cpu --vae-tiling` | Releases VRAM after each run so Photoshop stays responsive |
-| `mid` | `> 6 GB` to `14 GB` | `sd-cli` (on-demand) | `512px` | `1536px` | `--diffusion-fa --offload-to-cpu --vae-tiling` | Balanced headroom for larger native Zone 2 renders |
-| `high` | `> 14 GB` (16–24 GB+) | `sd-server` (warm) | `512px` | `2048px` | `--diffusion-fa` | Keeps model warm with configurable `SD_SERVER_IDLE_UNLOAD_SEC` |
+| `ultra_low` | `<= 6 GB` (or CPU fallback) | `sd-cli` (on-demand) | `0.5K` | `1024px` | `--diffusion-fa --offload-to-cpu --clip-on-cpu --vae-tiling` | Releases VRAM after each run; warns before rendering `> 1024px` |
+| `mid` | `> 6 GB` to `14 GB` | `sd-cli` (on-demand) | `0.5K` | `1536px` | `--diffusion-fa --offload-to-cpu --vae-tiling` | Balanced memory flags; warns before rendering `> 1536px` |
+| `high` | `> 14 GB` (16–24 GB+) | `sd-server` (warm) | `0.5K` | `2048px` | `--diffusion-fa` | Keeps model warm with configurable `SD_SERVER_IDLE_UNLOAD_SEC` |
 
-### 3-Zone Adaptive Resolution Rules
+To enforce the hardware-recommended ceiling when working on low-VRAM GPUs, toggle **VRAM Safety Cap (Opt-in)** in the panel's Advanced Drawer or set `ENABLE_VRAM_SAFETY_CAP=true` in `.env`.
 
-1. **Zone 1 (Below `512px` floor)**: Automatically expands context padding until hitting `512px` minimum (bounded by document size) with no upscaling.
-2. **Zone 2 (`512px` to `max_render_dim`)**: Snaps directly to multiples of 32 and renders natively with no upscaling.
-3. **Zone 3 (Above `max_render_dim`)**: Downscales crop to fit within `max_render_dim` for inference, then runs alpha-safe tiled ESRGAN upscaling and exact Lanczos fit back to the original mask pixel dimensions.
+### Mask-Driven 4-Tier Native Resolution Rules
+
+All dimensions align to **multiples of 32**. When rendering, the planner selects the smallest native tier that fits the padded mask crop, then **Lanczos-downscales** back to exact mask pixels (no AI upscaling). Only crops **exceeding the model's native `2K` tier** trigger tiled ESRGAN upscaling.
+
+| Aspect Ratio | `0.5K` (Floor / Draft) | `1K` | `1.5K` | `2K` (**Model Native Max**) |
+| :--- | :---: | :---: | :---: | :---: |
+| **1:1** | `512 × 512` | `1024 × 1024` | `1536 × 1536` | **`2048 × 2048`** |
+| **4:3** / **3:4** | `576 × 448` / `448 × 576` | `1184 × 896` / `896 × 1184` | `1792 × 1344` / `1344 × 1792` | **`2400 × 1792`** / **`1792 × 2400`** |
+| **3:2** / **2:3** | `608 × 416` / `416 × 608` | `1248 × 832` / `832 × 1248` | `1888 × 1248` / `1248 × 1888` | **`2528 × 1696`** / **`1696 × 2528`** |
+| **16:9** / **9:16** | `640 × 384` / `384 × 640` | `1376 × 768` / `768 × 1376` | `2048 × 1152` / `1152 × 2048` | **`2752 × 1536`** / **`1536 × 2752`** |
+
+1. **Below `0.5K`**: Expands context padding toward `512px` floor (bounded by document size) and renders at `0.5K` (`downscale_fit` if smaller, no upscaling).
+2. **Between tiers (`0.5K` → `1K` → `1.5K` → `2K`)**: Rounds **up** to the next higher native tier and **Lanczos-downscales** cleanly to exact crop pixels (no upscaling).
+3. **At `2K` Max**: Renders at `2K` native (1:1 or downscale fit, no upscaling).
+4. **Above `2K` Max**: Renders at `2K` native, then runs built-in alpha-safe tiled ESRGAN upscaling + Lanczos fit back to exact Photoshop mask pixels.
 
 ---
 

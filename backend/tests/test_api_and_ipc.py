@@ -243,7 +243,7 @@ def test_http_endpoints_full_two_stage_workflow(tmp_path: Path) -> None:
 
 
 def test_zone3_triggers_alpha_safe_upscale(tmp_path: Path) -> None:
-    """Verify oversized masks (> ultra_low 1024px cap) invoke `run_upscale` and restore exact size."""
+    """Verify masks exceeding Model 2K Max (or opt-in VRAM cap) invoke `run_upscale`."""
     settings = _make_settings(tmp_path)
     runner = MockSDRunner()
     app = create_app(settings=settings, runner=runner, start_ipc=False)
@@ -265,12 +265,14 @@ def test_zone3_triggers_alpha_safe_upscale(tmp_path: Path) -> None:
                 "local_mask_path": str(mask_path),
                 "global_overview_path": str(overview_path),
                 "num_candidates": 1,
+                "vram_safety_cap": True,
             },
         )
         assert r_draft.status_code == 200
         draft = r_draft.json()
         assert draft["plan"]["zone"] == "zone3_cap_and_upscale"
         assert draft["plan"]["needs_upscale"] is True
+        assert draft["plan"]["vram_safety_cap_applied"] is True
 
         r_final = client.post(
             "/jobs/final",

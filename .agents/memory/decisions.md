@@ -70,3 +70,11 @@
 - **Status**: Accepted
 - **Decision**: Preserve transparent backgrounds across the entire pipeline by exporting 32-bit RGBA PNGs from Photoshop, auto-detecting transparency (with a manual panel override, auto-disabled in Generative Expand), and triggering Qwen-Image-2.1's native RGBA prompt directive (`"This is an RGBA image with transparency... The image has alpha channel and the background is transparent."`). Make all downstream operations alpha-safe: edge-dilated RGB + separate Alpha channel tiled ESRGAN upscaling to eliminate fringe halos, opaque-only (`alpha > 200`) Delta-LAB/grain sampling, combined `ai_alpha * selection_inward_mask` compositing (plus optional `Lock Original Alpha`), and 32-bit RGBA import back into Photoshop.
 - **Rationale**: Ensures cutouts, stickers, transparent layers, and isolated assets retain clean native transparency (including semi-transparent edges/hair/glass) without black/white matte corruption.
+
+## DEC-014: Mask-Driven 4-Tier Model-Native Dynamic Resolution (Supersedes Default VRAM Capping in DEC-009)
+- **Status**: Accepted
+- **Decision**: Decouple resolution selection from VRAM hardware profiles. By default (`ENABLE_VRAM_SAFETY_CAP=false`), `HardwareProfile` tunes only engine mode and memory/offload flags (`sd-cli`/`sd-server`, `--diffusion-fa`, `--offload-to-cpu`, `--clip-on-cpu`, `--vae-tiling`), while `planner.py` selects dynamically from Qwen-Image 2.1's 4 native quality tiers (`0.5K`, `1K`, `1.5K`, `2K Max` up to `2048x2048` / `2752x1536` across all 7 official aspect ratios, all multiples of 32) based purely on the padded mask crop size:
+  - Intermediate mask sizes round **up** to the next higher native tier and **Lanczos-downscale** to exact mask pixels (`downscale_fit=True`, `needs_upscale=False`).
+  - Only crops exceeding the model's native `2K` tier trigger tiled ESRGAN upscaling (`needs_upscale=True`).
+  - Emit a non-blocking `vram_warning` on the CEP panel whenever the chosen tier exceeds the profile's `vram_safety_max_dim`, and offer an opt-in `VRAM Safety Cap` toggle in Advanced settings.
+- **Rationale**: Preserves full model-native fidelity without silently throttling resolution on low-VRAM GPUs, while giving users explicit safety control against OOM errors when needed.

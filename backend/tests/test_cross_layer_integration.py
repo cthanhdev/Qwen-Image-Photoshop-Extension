@@ -131,7 +131,7 @@ def test_cep_http_payload_contract_end_to_end(tmp_path: Path) -> None:
     crop_path, mask_path, overview_path = _create_dual_view_fixture(tmp_path)
 
     with TestClient(app) as client:
-        # 1. Exact CEP POST /plan payload with list bbox and padding_ratio alias
+        # 1. Exact CEP POST /plan payload: default mask-driven 2K (exceeds 2K only -> upscale)
         plan_res = client.post(
             "/plan",
             json={
@@ -141,6 +141,7 @@ def test_cep_http_payload_contract_end_to_end(tmp_path: Path) -> None:
                 "doc_h": 3000,
                 "bbox": [400, 600, 2200, 1800],
                 "hardware_profile": "ultra_low",
+                "vram_safety_cap": False,
                 "padding_ratio": 0.35,
                 "draft_steps": 4,
                 "final_steps": 8,
@@ -149,8 +150,36 @@ def test_cep_http_payload_contract_end_to_end(tmp_path: Path) -> None:
         assert plan_res.status_code == 200
         plan_body = plan_res.json()
         assert plan_body["profile_name"] == "ultra_low"
+        assert plan_body["max_render_dim"] == 2048
+        assert plan_body["plan"]["tier"] == "2K"
         assert plan_body["plan"]["zone"] == "zone3_cap_and_upscale"
         assert plan_body["plan"]["needs_upscale"] is True
+        assert plan_body["plan"]["vram_warning"] is not None
+
+        # 1b. Presets endpoint exposes all 4 model-native render tiers
+        presets_res = client.get("/presets")
+        assert presets_res.status_code == 200
+        assert [t["name"] for t in presets_res.json()["render_tiers"]] == ["0.5K", "1K", "1.5K", "2K"]
+
+        # 1c. Opt-in VRAM safety cap restricts ultra_low tier to 1K
+        capped_res = client.post(
+            "/plan",
+            json={
+                "mask_w": 1600,
+                "mask_h": 1600,
+                "doc_w": 4000,
+                "doc_h": 3000,
+                "hardware_profile": "ultra_low",
+                "vram_safety_cap": True,
+                "padding_ratio": 0.0,
+            },
+        )
+        assert capped_res.status_code == 200
+        capped_body = capped_res.json()
+        assert capped_body["max_render_dim"] == 1024
+        assert capped_body["plan"]["tier"] == "1K"
+        assert capped_body["plan"]["vram_safety_cap_applied"] is True
+        assert capped_body["plan"]["vram_warning"] is None
 
         # 2. Exact CEP POST /jobs/draft payload with custom job_id, ref_images, model_preset, seed
         draft_res = client.post(
