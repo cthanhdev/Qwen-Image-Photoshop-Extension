@@ -40,6 +40,59 @@
         }
     }
 
+    function formatErrorDetail(raw, fallback) {
+        if (raw === null || raw === undefined) {
+            return String(fallback || "Request failed");
+        }
+        if (typeof raw === "string") {
+            return raw || String(fallback || "Request failed");
+        }
+        if (Object.prototype.toString.call(raw) === "[object Array]") {
+            var parts = [];
+            var i;
+            for (i = 0; i < raw.length; i++) {
+                var item = raw[i];
+                if (typeof item === "string") {
+                    parts.push(item);
+                } else if (item && typeof item === "object") {
+                    var loc = "";
+                    if (Object.prototype.toString.call(item.loc) === "[object Array]" && item.loc.length > 0) {
+                        loc = String(item.loc[item.loc.length - 1]);
+                    }
+                    var itemMsg = item.msg || item.message || item.detail || item.error;
+                    if (itemMsg) {
+                        parts.push(loc ? (loc + ": " + String(itemMsg)) : String(itemMsg));
+                    } else {
+                        try {
+                            parts.push(JSON.stringify(item));
+                        } catch (jErr) {
+                            parts.push("Validation error");
+                        }
+                    }
+                }
+            }
+            if (parts.length > 0) {
+                return parts.join("; ");
+            }
+        }
+        if (typeof raw === "object") {
+            var nested = raw.detail !== undefined ? raw.detail
+                : (raw.message !== undefined ? raw.message : raw.error);
+            if (nested !== undefined && nested !== raw) {
+                return formatErrorDetail(nested, fallback);
+            }
+            try {
+                var serialized = JSON.stringify(raw);
+                if (serialized && serialized !== "{}") {
+                    return serialized;
+                }
+            } catch (sErr) {
+                /* Fall through to fallback string. */
+            }
+        }
+        return String(fallback || "Request failed");
+    }
+
     function IPCClient(config, onTransportChange) {
         this.config = config || {};
         this.onTransportChange = (typeof onTransportChange === "function") ? onTransportChange : null;
@@ -148,9 +201,10 @@
                 done(null, parsed, false);
                 return;
             }
-            var detail = (parsed && (parsed.detail || parsed.error || parsed.message))
-                ? String(parsed.detail || parsed.error || parsed.message)
-                : ("HTTP " + String(xhr.status));
+            var detail = formatErrorDetail(
+                parsed && (parsed.detail !== undefined ? parsed.detail : (parsed.error !== undefined ? parsed.error : parsed.message)),
+                "HTTP " + String(xhr.status)
+            );
             done(new Error(detail), parsed, false);
         };
 
@@ -285,8 +339,10 @@
                     var statusCode = resObj.status_code || resObj.status || 200;
                     var body = (resObj.body !== undefined) ? resObj.body : resObj.data;
                     if (resObj.ok === false || statusCode >= 400 || resObj.error) {
-                        var errMsg = resObj.error || (body && (body.detail || body.message)) || ("IPC error " + String(statusCode));
-                        finish(new Error(String(errMsg)), body || resObj);
+                        var rawErr = resObj.error !== undefined ? resObj.error
+                            : (body && (body.detail !== undefined ? body.detail : body.message));
+                        var errMsg = formatErrorDetail(rawErr, "IPC error " + String(statusCode));
+                        finish(new Error(errMsg), body || resObj);
                         return;
                     }
                     finish(null, body !== undefined ? body : resObj);
@@ -404,6 +460,10 @@
 
     IPCClient.prototype.freeVram = function (cb) {
         this.request("POST", "/vram/free", {}, { httpTimeoutMs: 10000 }, cb);
+    };
+
+    IPCClient.prototype.shutdownBackend = function (cb) {
+        this.request("POST", "/shutdown", {}, { httpTimeoutMs: 4000, allowFallback: false }, cb);
     };
 
     global.QwenIPCClient = IPCClient;
