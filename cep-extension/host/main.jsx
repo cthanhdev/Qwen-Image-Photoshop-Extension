@@ -1,9 +1,98 @@
 /*
- * ExtendScript Host for Qwen Image AI Photoshop CEP Extension.
- * Strict ES3/ES5 compatible for Photoshop CC 2015 through PS 2025+.
+ * ExtendScript Host for Qwen Studio Photoshop CEP Extension.
+ * Self-contained pure ES3/ES5 compatible for Photoshop CC 2015 through PS 2026+.
  * Preserves 32-bit RGBA transparency end-to-end and uses integer anchoring.
  */
-#include "json2.js"
+
+if (typeof JSON !== "object") {
+    JSON = {};
+}
+
+(function () {
+    var rxEsc = /[\\"\u0000-\u001f\u007f-\u009f\u00ad\u0600-\u0604\u070f\u17b4\u17b5\u200c-\u200f\u2028-\u202f\u2060-\u206f\ufeff\ufff0-\uffff]/g;
+    var rxOne = /^[\],:{}\s]*$/;
+    var rxTwo = /\\(?:["\\\/bfnrt]|u[0-9a-fA-F]{4})/g;
+    var rxThree = /"[^"\\\n\r]*"|true|false|null|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?/g;
+    var rxFour = /(?:^|:|,)(?:\s*\[)+/g;
+    var meta = {
+        "\b": "\\b",
+        "\t": "\\t",
+        "\n": "\\n",
+        "\f": "\\f",
+        "\r": "\\r",
+        "\"": "\\\"",
+        "\\": "\\\\"
+    };
+
+    function quoteStr(str) {
+        rxEsc.lastIndex = 0;
+        if (!rxEsc.test(str)) {
+            return "\"" + str + "\"";
+        }
+        return "\"" + str.replace(rxEsc, function (ch) {
+            var c = meta[ch];
+            if (typeof c === "string") {
+                return c;
+            }
+            return "\\u" + ("0000" + ch.charCodeAt(0).toString(16)).slice(-4);
+        }) + "\"";
+    }
+
+    function encodeValue(value) {
+        if (value === null || value === undefined) {
+            return "null";
+        }
+        var t = typeof value;
+        if (t === "boolean") {
+            return value ? "true" : "false";
+        }
+        if (t === "number") {
+            return isFinite(value) ? String(value) : "null";
+        }
+        if (t === "string") {
+            return quoteStr(value);
+        }
+        if (t === "object") {
+            if (Object.prototype.toString.call(value) === "[object Array]") {
+                var arrParts = [];
+                var i;
+                for (i = 0; i < value.length; i++) {
+                    var ev = encodeValue(value[i]);
+                    arrParts.push(ev === undefined ? "null" : ev);
+                }
+                return "[" + arrParts.join(",") + "]";
+            }
+            var objParts = [];
+            var k;
+            for (k in value) {
+                if (Object.prototype.hasOwnProperty.call(value, k)) {
+                    var pv = value[k];
+                    if (pv !== undefined && typeof pv !== "function") {
+                        objParts.push(quoteStr(String(k)) + ":" + encodeValue(pv));
+                    }
+                }
+            }
+            return "{" + objParts.join(",") + "}";
+        }
+        return undefined;
+    }
+
+    if (typeof JSON.stringify !== "function") {
+        JSON.stringify = function (value) {
+            return encodeValue(value);
+        };
+    }
+
+    if (typeof JSON.parse !== "function") {
+        JSON.parse = function (text) {
+            var s = String(text);
+            if (rxOne.test(s.replace(rxTwo, "@").replace(rxThree, "]").replace(rxFour, ""))) {
+                return eval("(" + s + ")");
+            }
+            throw new SyntaxError("JSON.parse: invalid JSON string");
+        };
+    }
+})();
 
 (function (global) {
     var SELECTION_CHANNEL_NAME = "__qwen_ai_last_sel__";
@@ -28,9 +117,21 @@
     function ensureFolder(folderPath) {
         var f = new Folder(folderPath);
         if (!f.exists) {
+            if (f.parent && !f.parent.exists) {
+                ensureFolder(f.parent.fsName);
+            }
             f.create();
         }
         return f;
+    }
+
+    function makePxBounds(bbox) {
+        return [
+            new UnitValue(bbox[0], "px"),
+            new UnitValue(bbox[1], "px"),
+            new UnitValue(bbox[2], "px"),
+            new UnitValue(bbox[3], "px")
+        ];
     }
 
     function clampInt(val, minVal, maxVal) {
@@ -233,7 +334,6 @@
         var dupMaskDoc = selDoc.duplicate("__qwen_mask_dup__", false);
         try {
             app.activeDocument = dupMaskDoc;
-            var selCh = dupMaskDoc.channels.getByName(SELECTION_CHANNEL_NAME);
             var i;
             /* Unlock Background and remove all existing layers so only the crisp mask remains. */
             for (i = 0; i < dupMaskDoc.layers.length; i++) {
@@ -249,9 +349,12 @@
                 }
             }
             dupMaskDoc.activeLayer = maskLayer;
-            dupMaskDoc.selection.load(selCh, SelectionType.REPLACE, false);
-            dupMaskDoc.crop([bbox[0], bbox[1], bbox[2], bbox[3]]);
-            dupMaskDoc.selection.load(selCh, SelectionType.REPLACE, false);
+            try {
+                dupMaskDoc.selection.deselect();
+            } catch (deselPreErr) {}
+            dupMaskDoc.crop(makePxBounds(bbox));
+            var croppedSelCh = dupMaskDoc.channels.getByName(SELECTION_CHANNEL_NAME);
+            dupMaskDoc.selection.load(croppedSelCh, SelectionType.REPLACE, false);
             try {
                 var white = new SolidColor();
                 white.rgb.red = 255;
@@ -261,7 +364,9 @@
             } catch (fillErr) {
                 /* Selection empty or unchanged. */
             }
-            dupMaskDoc.selection.deselect();
+            try {
+                dupMaskDoc.selection.deselect();
+            } catch (deselPostErr) {}
             removeExistingChannel(dupMaskDoc, SELECTION_CHANNEL_NAME);
             if (dupMaskDoc.bitsPerChannel !== BitsPerChannelType.EIGHT) {
                 dupMaskDoc.bitsPerChannel = BitsPerChannelType.EIGHT;
@@ -300,8 +405,10 @@
                 }
             }
             removeExistingChannel(dupDoc, SELECTION_CHANNEL_NAME);
-            dupDoc.selection.deselect();
-            dupDoc.crop([bbox[0], bbox[1], bbox[2], bbox[3]]);
+            try {
+                dupDoc.selection.deselect();
+            } catch (deselCropErr) {}
+            dupDoc.crop(makePxBounds(bbox));
             if (dupDoc.bitsPerChannel !== BitsPerChannelType.EIGHT) {
                 dupDoc.bitsPerChannel = BitsPerChannelType.EIGHT;
             }
@@ -341,7 +448,9 @@
                 }
             }
             removeExistingChannel(dupDoc, SELECTION_CHANNEL_NAME);
-            dupDoc.selection.deselect();
+            try {
+                dupDoc.selection.deselect();
+            } catch (deselOvErr) {}
             if (dupDoc.bitsPerChannel !== BitsPerChannelType.EIGHT) {
                 dupDoc.bitsPerChannel = BitsPerChannelType.EIGHT;
             }
