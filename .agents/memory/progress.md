@@ -19,6 +19,7 @@
 - [x] Implemented and merged **PR #4** (`feat/packaging-and-docs`): Native Windows Portable setup script, offline CEP sideload installer, optional asset downloader, manual launcher, optional Docker stack, README, and packaging validator.
 - [x] Implemented and merged **PR #5** (`feat/image-pipeline-and-api`, re-opened from closed stacked PR #2): Dual-View RGBA zero-bleed pipeline, Pydantic v2 schemas, atomic File-Queue IPC watcher, FastAPI service, and pipeline/API/IPC tests.
 - [x] Integrated cross-layer contract alignment, canonical asset filename parity, `.gitignore` runtime ignores, and cross-layer integration tests.
+- [x] Upgraded resolution planner to mask-driven 4-tier native Qwen-Image 2.1 tiers (`0.5K` / `1K` / `1.5K` / `2K Max`, decoupled from VRAM caps by default) with opt-in `VRAM Safety Cap` and non-blocking CEP panel warnings (`DEC-014`).
 
 ## Next Steps
 

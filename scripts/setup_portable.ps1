@@ -307,7 +307,8 @@ Write-Host "GPU Detected : $($Hw.GpuName)"
 Write-Host "VRAM         : $($Hw.VramMb) MB"
 Write-Host "System RAM   : $($Hw.RamMb) MB"
 Write-Host "Backend Type : $($Hw.BackendType)"
-Write-Host "Recommended  : $($Hw.Profile) ($($Hw.Engine), max $($Hw.MaxDim)px)" -ForegroundColor Green
+Write-Host "Recommended  : $($Hw.Profile) ($($Hw.Engine), safe VRAM cap $($Hw.MaxDim)px opt-in)" -ForegroundColor Green
+Write-Host "Resolution   : Mask-driven 4-tier up to Model 2K Max (2048-2752px)" -ForegroundColor Cyan
 
 # 6. Generate untracked cep-extension/cep-config.json with resolved paths
 $CepDir = Join-Path $ProjectRoot "cep-extension"
