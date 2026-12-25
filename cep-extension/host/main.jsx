@@ -1,0 +1,841 @@
+/*
+ * ExtendScript Host for Qwen Image AI Photoshop CEP Extension.
+ * Strict ES3/ES5 compatible for Photoshop CC 2015 through PS 2025+.
+ * Preserves 32-bit RGBA transparency end-to-end and uses integer anchoring.
+ */
+#include "json2.js"
+
+(function (global) {
+    var SELECTION_CHANNEL_NAME = "__qwen_ai_last_sel__";
+    var OVERVIEW_MAX_DIM = 512;
+    var SKIP_OVERVIEW_RATIO = 0.70;
+
+    function cTID(s) { return app.charIDToTypeID(s); }
+    function sTID(s) { return app.stringIDToTypeID(s); }
+
+    function toJson(obj) {
+        try {
+            return JSON.stringify(obj);
+        } catch (err) {
+            return "{\"ok\":false,\"error\":\"JSON stringify failed\"}";
+        }
+    }
+
+    function errorJson(msg) {
+        return toJson({ ok: false, error: String(msg) });
+    }
+
+    function ensureFolder(folderPath) {
+        var f = new Folder(folderPath);
+        if (!f.exists) {
+            f.create();
+        }
+        return f;
+    }
+
+    function clampInt(val, minVal, maxVal) {
+        var n = Math.round(Number(val));
+        if (isNaN(n)) {
+            return minVal;
+        }
+        if (n < minVal) {
+            return minVal;
+        }
+        if (n > maxVal) {
+            return maxVal;
+        }
+        return n;
+    }
+
+    function unitToPx(unitVal) {
+        if (unitVal && typeof unitVal.as === "function") {
+            return Number(unitVal.as("px"));
+        }
+        return Number(unitVal);
+    }
+
+    function withPixelRulers(fn) {
+        var prevRuler = app.preferences.rulerUnits;
+        var prevDialogs = app.displayDialogs;
+        app.preferences.rulerUnits = Units.PIXELS;
+        app.displayDialogs = DialogModes.NO;
+        try {
+            return fn();
+        } finally {
+            app.preferences.rulerUnits = prevRuler;
+            app.displayDialogs = prevDialogs;
+        }
+    }
+
+    function hasActiveSelection(doc) {
+        try {
+            var b = doc.selection.bounds;
+            return !!(b && b.length === 4);
+        } catch (err) {
+            return false;
+        }
+    }
+
+    function getSelectionBoundsInt(doc) {
+        try {
+            var b = doc.selection.bounds;
+            var docW = Math.round(unitToPx(doc.width));
+            var docH = Math.round(unitToPx(doc.height));
+            var x1 = clampInt(Math.floor(unitToPx(b[0])), 0, docW);
+            var y1 = clampInt(Math.floor(unitToPx(b[1])), 0, docH);
+            var x2 = clampInt(Math.ceil(unitToPx(b[2])), 0, docW);
+            var y2 = clampInt(Math.ceil(unitToPx(b[3])), 0, docH);
+            if (x2 <= x1 || y2 <= y1) {
+                return null;
+            }
+            return [x1, y1, x2, y2];
+        } catch (err) {
+            return null;
+        }
+    }
+
+    function hasBackgroundLayer(doc) {
+        try {
+            var i;
+            for (i = 0; i < doc.layers.length; i++) {
+                if (doc.layers[i].isBackgroundLayer) {
+                    return true;
+                }
+            }
+        } catch (err) {
+            return false;
+        }
+        return false;
+    }
+
+    function hasDocumentTransparency(doc) {
+        /* If there is no opaque Background layer, or active layer is not background, inspect safely. */
+        try {
+            if (!hasBackgroundLayer(doc)) {
+                return true;
+            }
+            var bg = null;
+            var i;
+            for (i = 0; i < doc.layers.length; i++) {
+                if (doc.layers[i].isBackgroundLayer) {
+                    bg = doc.layers[i];
+                    break;
+                }
+            }
+            if (bg && !bg.visible) {
+                return true;
+            }
+        } catch (err) {
+            return false;
+        }
+        return false;
+    }
+
+    function isDocumentEmptyCanvas(doc) {
+        try {
+            if (doc.layers.length === 1 && !doc.layers[0].isBackgroundLayer) {
+                var b = doc.layers[0].bounds;
+                var w = unitToPx(b[2]) - unitToPx(b[0]);
+                var h = unitToPx(b[3]) - unitToPx(b[1]);
+                if (w <= 0 || h <= 0) {
+                    return true;
+                }
+            }
+        } catch (err) {
+            return false;
+        }
+        return false;
+    }
+
+    function detectLayerMaskOrSelectionEmpty(doc, bbox) {
+        /* Check if active document lacks visible pixels inside selection (Expand / outpaint cue). */
+        try {
+            var docW = Math.round(unitToPx(doc.width));
+            var docH = Math.round(unitToPx(doc.height));
+            if (bbox && bbox[0] <= 0 && bbox[1] <= 0 && bbox[2] >= docW && bbox[3] >= docH) {
+                return false;
+            }
+            var active = doc.activeLayer;
+            if (active && !active.isBackgroundLayer) {
+                var lb = active.bounds;
+                var lx1 = unitToPx(lb[0]);
+                var ly1 = unitToPx(lb[1]);
+                var lx2 = unitToPx(lb[2]);
+                var ly2 = unitToPx(lb[3]);
+                if (bbox) {
+                    var insideLayer = (bbox[0] >= lx1 && bbox[1] >= ly1 && bbox[2] <= lx2 && bbox[3] <= ly2);
+                    if (!insideLayer) {
+                        return true;
+                    }
+                }
+            }
+        } catch (err) {
+            return false;
+        }
+        return false;
+    }
+
+    function savePngRgba(doc, outFile) {
+        var opts = new PNGSaveOptions();
+        opts.compression = 6;
+        opts.interlaced = false;
+        doc.saveAs(outFile, opts, true, Extension.LOWERCASE);
+    }
+
+    function removeExistingChannel(doc, name) {
+        try {
+            var ch = doc.channels.getByName(name);
+            if (ch) {
+                ch.remove();
+            }
+        } catch (err) {
+            /* Channel does not exist. */
+        }
+    }
+
+    function storeCurrentSelection(doc) {
+        try {
+            removeExistingChannel(doc, SELECTION_CHANNEL_NAME);
+            var ch = doc.channels.add();
+            ch.name = SELECTION_CHANNEL_NAME;
+            doc.selection.store(ch, SelectionType.REPLACE);
+            return true;
+        } catch (err) {
+            return false;
+        }
+    }
+
+    function loadStoredSelection(doc) {
+        try {
+            var ch = doc.channels.getByName(SELECTION_CHANNEL_NAME);
+            if (ch) {
+                doc.selection.load(ch, SelectionType.REPLACE, false);
+                return true;
+            }
+        } catch (err) {
+            return false;
+        }
+        return false;
+    }
+
+    function addLayerMaskFromSelection() {
+        var desc = new ActionDescriptor();
+        desc.putClass(cTID("Nw  "), cTID("Chnl"));
+        var ref = new ActionReference();
+        ref.putEnumerated(cTID("Chnl"), cTID("Chnl"), cTID("Msk "));
+        desc.putReference(cTID("At  "), ref);
+        desc.putEnumerated(cTID("Usng"), cTID("UsrM"), cTID("RvlS"));
+        executeAction(cTID("Mk  "), desc, DialogModes.NO);
+    }
+
+    function makeBlackSelectionDoc(width, height, resolution, selDoc, bbox) {
+        /* Rasterize cropped selection mask onto a transparent RGBA doc (white opaque inside, transparent outside). */
+        var dupMaskDoc = selDoc.duplicate("__qwen_mask_dup__", false);
+        try {
+            app.activeDocument = dupMaskDoc;
+            var selCh = dupMaskDoc.channels.getByName(SELECTION_CHANNEL_NAME);
+            var i;
+            /* Unlock Background and remove all existing layers so only the crisp mask remains. */
+            for (i = 0; i < dupMaskDoc.layers.length; i++) {
+                if (dupMaskDoc.layers[i].isBackgroundLayer) {
+                    dupMaskDoc.layers[i].isBackgroundLayer = false;
+                }
+            }
+            var maskLayer = dupMaskDoc.artLayers.add();
+            maskLayer.name = "mask_fill";
+            for (i = dupMaskDoc.layers.length - 1; i >= 0; i--) {
+                if (dupMaskDoc.layers[i] !== maskLayer) {
+                    try { dupMaskDoc.layers[i].remove(); } catch (remErr) {}
+                }
+            }
+            dupMaskDoc.activeLayer = maskLayer;
+            dupMaskDoc.selection.load(selCh, SelectionType.REPLACE, false);
+            dupMaskDoc.crop([bbox[0], bbox[1], bbox[2], bbox[3]]);
+            dupMaskDoc.selection.load(selCh, SelectionType.REPLACE, false);
+            try {
+                var white = new SolidColor();
+                white.rgb.red = 255;
+                white.rgb.green = 255;
+                white.rgb.blue = 255;
+                dupMaskDoc.selection.fill(white, ColorBlendMode.NORMAL, 100, false);
+            } catch (fillErr) {
+                /* Selection empty or unchanged. */
+            }
+            dupMaskDoc.selection.deselect();
+            removeExistingChannel(dupMaskDoc, SELECTION_CHANNEL_NAME);
+            if (dupMaskDoc.bitsPerChannel !== BitsPerChannelType.EIGHT) {
+                dupMaskDoc.bitsPerChannel = BitsPerChannelType.EIGHT;
+            }
+            if (dupMaskDoc.mode !== DocumentMode.RGB) {
+                dupMaskDoc.changeMode(ChangeMode.RGB);
+            }
+            return dupMaskDoc;
+        } catch (err) {
+            try { dupMaskDoc.close(SaveOptions.DONOTSAVECHANGES); } catch (closeErr) {}
+            return app.documents.add(
+                width,
+                height,
+                resolution,
+                "__qwen_mask_fallback__",
+                NewDocumentMode.RGB,
+                DocumentFill.TRANSPARENT,
+                1.0,
+                BitsPerChannelType.EIGHT
+            );
+        }
+    }
+
+    function exportMaskedRgbaCrop(srcDoc, bbox, outFile) {
+        var cropW = bbox[2] - bbox[0];
+        var cropH = bbox[3] - bbox[1];
+        var dupDoc = null;
+        try {
+            dupDoc = srcDoc.duplicate("__qwen_crop__", false);
+            app.activeDocument = dupDoc;
+            /* Unlock Background layer if present so transparency is preserved cleanly. */
+            var i;
+            for (i = 0; i < dupDoc.layers.length; i++) {
+                if (dupDoc.layers[i].isBackgroundLayer) {
+                    dupDoc.layers[i].isBackgroundLayer = false;
+                }
+            }
+            removeExistingChannel(dupDoc, SELECTION_CHANNEL_NAME);
+            dupDoc.selection.deselect();
+            dupDoc.crop([bbox[0], bbox[1], bbox[2], bbox[3]]);
+            if (dupDoc.bitsPerChannel !== BitsPerChannelType.EIGHT) {
+                dupDoc.bitsPerChannel = BitsPerChannelType.EIGHT;
+            }
+            if (dupDoc.mode !== DocumentMode.RGB) {
+                dupDoc.changeMode(ChangeMode.RGB);
+            }
+            savePngRgba(dupDoc, outFile);
+            dupDoc.close(SaveOptions.DONOTSAVECHANGES);
+            return { ok: true, width: cropW, height: cropH };
+        } catch (err) {
+            if (dupDoc) {
+                try { dupDoc.close(SaveOptions.DONOTSAVECHANGES); } catch (e2) {}
+            }
+            return { ok: false, error: String(err) };
+        }
+    }
+
+    function exportGlobalOverview(srcDoc, outFile, maxDim) {
+        var dupDoc = null;
+        try {
+            var docW = Math.round(unitToPx(srcDoc.width));
+            var docH = Math.round(unitToPx(srcDoc.height));
+            var scale = 1.0;
+            var maxSide = docW > docH ? docW : docH;
+            if (maxSide > maxDim) {
+                scale = Number(maxDim) / Number(maxSide);
+            }
+            var targetW = Math.max(1, Math.round(docW * scale));
+            var targetH = Math.max(1, Math.round(docH * scale));
+
+            dupDoc = srcDoc.duplicate("__qwen_overview__", false);
+            app.activeDocument = dupDoc;
+            var i;
+            for (i = 0; i < dupDoc.layers.length; i++) {
+                if (dupDoc.layers[i].isBackgroundLayer) {
+                    dupDoc.layers[i].isBackgroundLayer = false;
+                }
+            }
+            removeExistingChannel(dupDoc, SELECTION_CHANNEL_NAME);
+            dupDoc.selection.deselect();
+            if (dupDoc.bitsPerChannel !== BitsPerChannelType.EIGHT) {
+                dupDoc.bitsPerChannel = BitsPerChannelType.EIGHT;
+            }
+            if (dupDoc.mode !== DocumentMode.RGB) {
+                dupDoc.changeMode(ChangeMode.RGB);
+            }
+            dupDoc.resizeImage(
+                new UnitValue(targetW, "px"),
+                new UnitValue(targetH, "px"),
+                null,
+                ResampleMethod.BICUBICAUTOMATIC
+            );
+            savePngRgba(dupDoc, outFile);
+            dupDoc.close(SaveOptions.DONOTSAVECHANGES);
+            return { ok: true, width: targetW, height: targetH };
+        } catch (err) {
+            if (dupDoc) {
+                try { dupDoc.close(SaveOptions.DONOTSAVECHANGES); } catch (e2) {}
+            }
+            return { ok: false, error: String(err) };
+        }
+    }
+
+    function findLayerGroup(doc, groupName) {
+        try {
+            var i;
+            for (i = 0; i < doc.layerSets.length; i++) {
+                if (doc.layerSets[i].name === groupName) {
+                    return doc.layerSets[i];
+                }
+            }
+        } catch (err) {
+            return null;
+        }
+        return null;
+    }
+
+    function hasLayerMask(layer) {
+        try {
+            app.activeDocument.activeLayer = layer;
+            var ref = new ActionReference();
+            ref.putEnumerated(cTID("Lyr "), cTID("Ordn"), cTID("Trgt"));
+            var desc = executeActionGet(ref);
+            if (desc.hasKey(sTID("hasUserMask"))) {
+                return desc.getBoolean(sTID("hasUserMask"));
+            }
+        } catch (err) {
+            return false;
+        }
+        return false;
+    }
+
+    function getDocumentContext() {
+        try {
+            if (!app.documents.length) {
+                return toJson({ ok: false, hasDocument: false, error: "No active document" });
+            }
+            return withPixelRulers(function () {
+                var doc = app.activeDocument;
+                var docW = Math.round(unitToPx(doc.width));
+                var docH = Math.round(unitToPx(doc.height));
+                var hasSel = hasActiveSelection(doc);
+                var bounds = hasSel ? getSelectionBoundsInt(doc) : null;
+                var isEmpty = isDocumentEmptyCanvas(doc);
+                var hasTrans = hasDocumentTransparency(doc);
+                var isExpand = hasSel && bounds ? detectLayerMaskOrSelectionEmpty(doc, bounds) : false;
+
+                var detectedMode = "global_edit";
+                if (isEmpty) {
+                    detectedMode = "text_to_image";
+                } else if (isExpand) {
+                    detectedMode = "generative_expand";
+                } else if (hasSel && bounds) {
+                    detectedMode = "generative_fill";
+                }
+
+                var activeName = "";
+                try {
+                    activeName = doc.activeLayer ? String(doc.activeLayer.name) : "";
+                } catch (eName) {
+                    activeName = "";
+                }
+
+                return toJson({
+                    ok: true,
+                    hasDocument: true,
+                    docName: String(doc.name),
+                    docWidth: docW,
+                    docHeight: docH,
+                    resolution: Number(doc.resolution),
+                    activeLayerName: activeName,
+                    hasSelection: !!(hasSel && bounds),
+                    selectionBounds: bounds,
+                    hasEmptyCanvas: isEmpty,
+                    hasTransparency: hasTrans,
+                    isExpandDetected: isExpand,
+                    detectedMode: detectedMode
+                });
+            });
+        } catch (err) {
+            return errorJson("getDocumentContext failed: " + err);
+        }
+    }
+
+    function exportDualViewAssets(workDir, paddingRatio, expandDetect) {
+        try {
+            if (!app.documents.length) {
+                return errorJson("No active document");
+            }
+            return withPixelRulers(function () {
+                var doc = app.activeDocument;
+                var docW = Math.round(unitToPx(doc.width));
+                var docH = Math.round(unitToPx(doc.height));
+                var pad = Number(paddingRatio);
+                if (isNaN(pad) || pad < 0) {
+                    pad = 0.35;
+                }
+                if (pad > 2.0) {
+                    pad = 2.0;
+                }
+
+                ensureFolder(workDir);
+
+                var hasSel = hasActiveSelection(doc);
+                var selBounds = hasSel ? getSelectionBoundsInt(doc) : null;
+                var isExpand = false;
+                if (expandDetect && selBounds) {
+                    isExpand = detectLayerMaskOrSelectionEmpty(doc, selBounds);
+                }
+
+                if (selBounds) {
+                    storeCurrentSelection(doc);
+                }
+
+                var bbox;
+                if (selBounds) {
+                    var selW = selBounds[2] - selBounds[0];
+                    var selH = selBounds[3] - selBounds[1];
+                    var padX = Math.round(selW * pad);
+                    var padY = Math.round(selH * pad);
+                    var x1 = clampInt(selBounds[0] - padX, 0, docW);
+                    var y1 = clampInt(selBounds[1] - padY, 0, docH);
+                    var x2 = clampInt(selBounds[2] + padX, 0, docW);
+                    var y2 = clampInt(selBounds[3] + padY, 0, docH);
+                    bbox = [x1, y1, x2, y2];
+                } else {
+                    bbox = [0, 0, docW, docH];
+                }
+
+                var cropW = bbox[2] - bbox[0];
+                var cropH = bbox[3] - bbox[1];
+                var cropFile = new File(workDir + "/local_crop.png");
+                var maskFile = new File(workDir + "/local_mask.png");
+                var overviewFile = new File(workDir + "/global_overview.png");
+
+                var cropRes = exportMaskedRgbaCrop(doc, bbox, cropFile);
+                if (!cropRes.ok) {
+                    return errorJson("local_crop export failed: " + cropRes.error);
+                }
+
+                var maskDoc = null;
+                try {
+                    if (selBounds) {
+                        maskDoc = makeBlackSelectionDoc(cropW, cropH, doc.resolution, doc, bbox);
+                    } else {
+                        maskDoc = app.documents.add(
+                            cropW,
+                            cropH,
+                            doc.resolution,
+                            "__qwen_full_mask__",
+                            NewDocumentMode.RGB,
+                            DocumentFill.WHITE,
+                            1.0,
+                            BitsPerChannelType.EIGHT
+                        );
+                    }
+                    app.activeDocument = maskDoc;
+                    savePngRgba(maskDoc, maskFile);
+                    maskDoc.close(SaveOptions.DONOTSAVECHANGES);
+                    maskDoc = null;
+                } catch (maskErr) {
+                    if (maskDoc) {
+                        try { maskDoc.close(SaveOptions.DONOTSAVECHANGES); } catch (me2) {}
+                    }
+                    return errorJson("local_mask export failed: " + maskErr);
+                }
+
+                var selArea = selBounds ? ((selBounds[2] - selBounds[0]) * (selBounds[3] - selBounds[1])) : (docW * docH);
+                var docArea = Math.max(1, docW * docH);
+                var skipOverview = (!selBounds) || ((selArea / docArea) >= SKIP_OVERVIEW_RATIO);
+
+                var overviewPath = "";
+                if (!skipOverview) {
+                    var ovRes = exportGlobalOverview(doc, overviewFile, OVERVIEW_MAX_DIM);
+                    if (ovRes.ok) {
+                        overviewPath = overviewFile.fsName;
+                    }
+                }
+
+                /* Restore active document focus and selection. */
+                app.activeDocument = doc;
+                if (selBounds) {
+                    loadStoredSelection(doc);
+                }
+
+                return toJson({
+                    ok: true,
+                    workDir: new Folder(workDir).fsName,
+                    bbox: bbox,
+                    selectionBounds: selBounds || [0, 0, docW, docH],
+                    cropWidth: cropW,
+                    cropHeight: cropH,
+                    docWidth: docW,
+                    docHeight: docH,
+                    localCropPath: cropFile.fsName,
+                    localMaskPath: maskFile.fsName,
+                    globalOverviewPath: overviewPath,
+                    skipGlobalOverview: skipOverview,
+                    hasTransparency: hasDocumentTransparency(doc),
+                    isExpand: isExpand
+                });
+            });
+        } catch (err) {
+            return errorJson("exportDualViewAssets failed: " + err);
+        }
+    }
+
+    function exportActiveLayerAsRef(outPath) {
+        try {
+            if (!app.documents.length) {
+                return errorJson("No active document");
+            }
+            return withPixelRulers(function () {
+                var doc = app.activeDocument;
+                var layer = doc.activeLayer;
+                var layerName = String(layer.name);
+                var lb = layer.bounds;
+                var lx1 = Math.floor(unitToPx(lb[0]));
+                var ly1 = Math.floor(unitToPx(lb[1]));
+                var lx2 = Math.ceil(unitToPx(lb[2]));
+                var ly2 = Math.ceil(unitToPx(lb[3]));
+                var lw = Math.max(1, lx2 - lx1);
+                var lh = Math.max(1, ly2 - ly1);
+
+                var outFile = new File(outPath);
+                ensureFolder(outFile.parent.fsName);
+
+                var refDoc = app.documents.add(
+                    lw,
+                    lh,
+                    doc.resolution,
+                    "__qwen_ref__",
+                    NewDocumentMode.RGB,
+                    DocumentFill.TRANSPARENT,
+                    1.0,
+                    BitsPerChannelType.EIGHT
+                );
+
+                app.activeDocument = doc;
+                var dupLayer = layer.duplicate(refDoc, ElementPlacement.PLACEATBEGINNING);
+                app.activeDocument = refDoc;
+                if (dupLayer.isBackgroundLayer) {
+                    dupLayer.isBackgroundLayer = false;
+                }
+                var db = dupLayer.bounds;
+                var dx = -Math.round(unitToPx(db[0]));
+                var dy = -Math.round(unitToPx(db[1]));
+                dupLayer.translate(dx, dy);
+
+                savePngRgba(refDoc, outFile);
+                refDoc.close(SaveOptions.DONOTSAVECHANGES);
+                app.activeDocument = doc;
+
+                return toJson({
+                    ok: true,
+                    path: outFile.fsName,
+                    name: layerName,
+                    width: lw,
+                    height: lh
+                });
+            });
+        } catch (err) {
+            return errorJson("exportActiveLayerAsRef failed: " + err);
+        }
+    }
+
+    function performImportInternal(pngPath, bboxJson, groupName, varLabel) {
+        return withPixelRulers(function () {
+            var targetDoc = app.activeDocument;
+            var imgFile = new File(pngPath);
+            var bbox = (typeof bboxJson === "string") ? JSON.parse(bboxJson) : bboxJson;
+            var x1 = bbox && bbox.length >= 2 ? Math.round(Number(bbox[0])) : 0;
+            var y1 = bbox && bbox.length >= 2 ? Math.round(Number(bbox[1])) : 0;
+
+            var grpName = groupName ? String(groupName) : "[Qwen AI] Result";
+            var group = findLayerGroup(targetDoc, grpName);
+            var isNewGroup = false;
+
+            if (!group) {
+                group = targetDoc.layerSets.add();
+                group.name = grpName;
+                isNewGroup = true;
+            }
+
+            /* Apply original editable Photoshop Layer Mask to the new group if a selection is active or stored. */
+            if (isNewGroup) {
+                var hadSel = hasActiveSelection(targetDoc);
+                if (!hadSel) {
+                    hadSel = loadStoredSelection(targetDoc);
+                }
+                if (hadSel) {
+                    try {
+                        targetDoc.activeLayer = group;
+                        addLayerMaskFromSelection();
+                    } catch (maskErr) {
+                        /* Proceed safely without group mask if Photoshop refuses. */
+                    }
+                }
+            }
+
+            /* Open result PNG as RGBA document and preserve internal transparent margin offsets. */
+            var srcDoc = app.open(imgFile);
+            app.activeDocument = srcDoc;
+            var srcLayer = srcDoc.layers[0];
+            if (srcLayer.isBackgroundLayer) {
+                srcLayer.isBackgroundLayer = false;
+            }
+            var sb = srcLayer.bounds;
+            var padLeft = Math.round(unitToPx(sb[0]));
+            var padTop = Math.round(unitToPx(sb[1]));
+            var newLayer = srcLayer.duplicate(targetDoc, ElementPlacement.PLACEATBEGINNING);
+            srcDoc.close(SaveOptions.DONOTSAVECHANGES);
+
+            app.activeDocument = targetDoc;
+            newLayer.move(group, ElementPlacement.INSIDE);
+
+            /* Integer top-left coordinate anchoring (0px drift even with transparent margins). */
+            var lb = newLayer.bounds;
+            var curX = Math.round(unitToPx(lb[0]));
+            var curY = Math.round(unitToPx(lb[1]));
+            var dx = (x1 + padLeft) - curX;
+            var dy = (y1 + padTop) - curY;
+            if (dx !== 0 || dy !== 0) {
+                newLayer.translate(new UnitValue(dx, "px"), new UnitValue(dy, "px"));
+            }
+
+            /* Hide sibling variations and label the new variation clearly. */
+            var count = group.artLayers.length;
+            var label = varLabel ? String(varLabel) : ("Var " + String(count));
+            newLayer.name = label;
+
+            var i;
+            var activeIdx = 0;
+            for (i = 0; i < group.artLayers.length; i++) {
+                var item = group.artLayers[i];
+                if (item === newLayer) {
+                    item.visible = true;
+                    activeIdx = i;
+                } else {
+                    item.visible = false;
+                }
+            }
+            targetDoc.activeLayer = newLayer;
+
+            return toJson({
+                ok: true,
+                groupName: grpName,
+                varLabel: label,
+                activeIndex: activeIdx,
+                totalVariations: group.artLayers.length,
+                anchor: [x1, y1],
+                hasGroupMask: hasLayerMask(group)
+            });
+        });
+    }
+
+    function importFinalResultSafe(pngPath, bboxJson, groupName, varLabel) {
+        try {
+            if (!app.documents.length) {
+                return errorJson("No active document");
+            }
+            var imgFile = new File(pngPath);
+            if (!imgFile.exists) {
+                return errorJson("Result PNG not found: " + pngPath);
+            }
+            global.__qwenPendingImport = {
+                pngPath: pngPath,
+                bboxJson: bboxJson,
+                groupName: groupName,
+                varLabel: varLabel,
+                resultJson: ""
+            };
+            global.__qwenRunPendingImport = function () {
+                var p = global.__qwenPendingImport;
+                p.resultJson = performImportInternal(p.pngPath, p.bboxJson, p.groupName, p.varLabel);
+            };
+            app.activeDocument.suspendHistory("Qwen AI: " + String(varLabel || "Import"), "$.global.__qwenRunPendingImport()");
+            var out = global.__qwenPendingImport.resultJson;
+            global.__qwenPendingImport = null;
+            return out || errorJson("Import produced no result");
+        } catch (err) {
+            global.__qwenPendingImport = null;
+            return errorJson("importFinalResult failed: " + err);
+        }
+    }
+
+    function switchVariation(groupName, targetIndex) {
+        try {
+            if (!app.documents.length) {
+                return errorJson("No active document");
+            }
+            var doc = app.activeDocument;
+            var group = findLayerGroup(doc, String(groupName));
+            if (!group) {
+                return errorJson("Layer group not found: " + groupName);
+            }
+            var total = group.artLayers.length;
+            if (total === 0) {
+                return errorJson("No variation layers inside group");
+            }
+            var idx = clampInt(targetIndex, 0, total - 1);
+            var i;
+            var activeName = "";
+            for (i = 0; i < total; i++) {
+                var isTarget = (i === idx);
+                group.artLayers[i].visible = isTarget;
+                if (isTarget) {
+                    doc.activeLayer = group.artLayers[i];
+                    activeName = String(group.artLayers[i].name);
+                }
+            }
+            return toJson({
+                ok: true,
+                groupName: String(groupName),
+                activeIndex: idx,
+                totalVariations: total,
+                varLabel: activeName
+            });
+        } catch (err) {
+            return errorJson("switchVariation failed: " + err);
+        }
+    }
+
+    function getVariationList(groupName) {
+        try {
+            if (!app.documents.length) {
+                return errorJson("No active document");
+            }
+            var doc = app.activeDocument;
+            var group = findLayerGroup(doc, String(groupName));
+            if (!group) {
+                return toJson({ ok: true, groupName: String(groupName), layers: [], activeIndex: 0 });
+            }
+            var layers = [];
+            var activeIndex = 0;
+            var i;
+            for (i = 0; i < group.artLayers.length; i++) {
+                var lyr = group.artLayers[i];
+                layers.push({ name: String(lyr.name), visible: !!lyr.visible });
+                if (lyr.visible) {
+                    activeIndex = i;
+                }
+            }
+            return toJson({
+                ok: true,
+                groupName: String(groupName),
+                layers: layers,
+                activeIndex: activeIndex,
+                totalVariations: layers.length
+            });
+        } catch (err) {
+            return errorJson("getVariationList failed: " + err);
+        }
+    }
+
+    function browseImageFile() {
+        try {
+            var file = File.openDialog("Select Reference Image", "Images:*.png;*.jpg;*.jpeg;*.webp;*.tif;*.tiff;*.bmp");
+            if (!file) {
+                return toJson({ ok: true, cancelled: true, path: "" });
+            }
+            return toJson({ ok: true, cancelled: false, path: file.fsName, name: file.name });
+        } catch (err) {
+            return errorJson("browseImageFile failed: " + err);
+        }
+    }
+
+    global.QwenHost = {
+        getDocumentContext: getDocumentContext,
+        exportDualViewAssets: exportDualViewAssets,
+        exportActiveLayerAsRef: exportActiveLayerAsRef,
+        importFinalResult: importFinalResultSafe,
+        switchVariation: switchVariation,
+        getVariationList: getVariationList,
+        browseImageFile: browseImageFile
+    };
+})($.global);
