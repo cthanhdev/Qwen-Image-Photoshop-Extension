@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Qwen Image AI</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="appRoot" class="panel-root">
+    <!-- Status & Hardware Header -->
+    <header class="status-bar">
+      <div class="status-left">
+        <span id="statusDot" class="status-dot status-offline" title="Backend Status"></span>
+        <span id="statusText" class="status-text">Initializing...</span>
+      </div>
+      <div class="status-badges">
+        <span id="transportBadge" class="badge badge-muted">HTTP</span>
+        <span id="gpuProfileBadge" class="badge badge-info">Auto</span>
+        <span id="maxResBadge" class="badge badge-muted">Cap: --</span>
+      </div>
+    </header>
+
+    <!-- Mode & RGBA Row -->
+    <section class="panel-section compact-row">
+      <div class="mode-group">
+        <span id="modeBadge" class="badge badge-accent">Generative Fill</span>
+        <select id="modeSelect" class="ps-select" title="Override AI Mode">
+          <option value="auto">Auto Detect</option>
+          <option value="generative_fill">Generative Fill</option>
+          <option value="generative_expand">Expand (Outpaint)</option>
+          <option value="global_edit">Global Edit</option>
+          <option value="multi_reference">Multi-Ref Edit</option>
+          <option value="text_to_image">Text-to-Image</option>
+        </select>
+      </div>
+      <label id="rgbaToggleLabel" class="toggle-inline" title="Preserve 32-bit RGBA transparent background">
+        <input type="checkbox" id="rgbaToggle" />
+        <span>Transparent BG (RGBA)</span>
+      </label>
+    </section>
+
+    <!-- Resolution Plan Summary -->
+    <section class="panel-section">
+      <div class="plan-row">
+        <span id="resolutionPlanBadge" class="plan-badge">Ready - refresh document context</span>
+        <button id="refreshCtxBtn" type="button" class="ps-btn-icon" title="Refresh Document Context">&#8635;</button>
+      </div>
+    </section>
+
+    <!-- Multilingual Prompt Input -->
+    <section class="panel-section">
+      <label for="promptInput" class="section-label">Prompt (EN / VI)</label>
+      <textarea id="promptInput" class="ps-textarea" rows="3" placeholder="Describe what to generate or edit..."></textarea>
+    </section>
+
+    <!-- Reference Images / Layers Tray -->
+    <section class="panel-section">
+      <div class="section-header-row">
+        <span class="section-label">References (<span id="refCountLabel">0</span>/<span id="refMaxLabel">10</span>)</span>
+        <div class="btn-group-inline">
+          <button id="addLayerRefBtn" type="button" class="ps-btn ps-btn-sm">+ Layer</button>
+          <button id="addFileRefBtn" type="button" class="ps-btn ps-btn-sm">+ File</button>
+          <button id="clearRefsBtn" type="button" class="ps-btn ps-btn-sm ps-btn-ghost">Clear</button>
+        </div>
+      </div>
+      <div id="refTray" class="ref-tray">
+        <span class="ref-empty">No references added</span>
+      </div>
+    </section>
+
+    <!-- Primary Action + Staged Progress -->
+    <section class="panel-section">
+      <button id="primaryActionBtn" type="button" class="ps-btn ps-btn-primary ps-btn-block">Generate 3 Drafts</button>
+      <div id="progressWrap" class="progress-wrap hidden">
+        <div class="progress-stages">
+          <span id="stageExport" class="stage-pill">Export</span>
+          <span id="stageEncode" class="stage-pill">Encode</span>
+          <span id="stageDiffusion" class="stage-pill">Diffusion</span>
+          <span id="stageDecode" class="stage-pill">Decode</span>
+          <span id="stageBlend" class="stage-pill">Blend</span>
+          <span id="stageImport" class="stage-pill">Import</span>
+        </div>
+        <div class="progress-track">
+          <div id="progressBarFill" class="progress-fill" style="width: 0%;"></div>
+        </div>
+        <div id="progressMessage" class="progress-msg">Waiting...</div>
+      </div>
+      <div id="errorBanner" class="error-banner hidden"></div>
+    </section>
+
+    <!-- 3-Candidate Draft Preview Grid -->
+    <section id="draftSection" class="panel-section hidden">
+      <div class="section-header-row">
+        <span class="section-label">Draft Candidates (Pick Best Seed)</span>
+        <span id="draftSessionBadge" class="badge badge-muted">--</span>
+      </div>
+      <div id="draftGrid" class="draft-grid">
+        <div id="draftCard0" class="draft-card" data-index="0">
+          <div class="draft-thumb-wrap">
+            <img id="draftImg0" class="draft-thumb" alt="Draft 1" src="" />
+          </div>
+          <div class="draft-meta">
+            <span id="draftSeed0" class="seed-badge">Seed --</span>
+          </div>
+        </div>
+        <div id="draftCard1" class="draft-card" data-index="1">
+          <div class="draft-thumb-wrap">
+            <img id="draftImg1" class="draft-thumb" alt="Draft 2" src="" />
+          </div>
+          <div class="draft-meta">
+            <span id="draftSeed1" class="seed-badge">Seed --</span>
+          </div>
+        </div>
+        <div id="draftCard2" class="draft-card" data-index="2">
+          <div class="draft-thumb-wrap">
+            <img id="draftImg2" class="draft-thumb" alt="Draft 3" src="" />
+          </div>
+          <div class="draft-meta">
+            <span id="draftSeed2" class="seed-badge">Seed --</span>
+          </div>
+        </div>
+      </div>
+      <button id="renderFinalBtn" type="button" class="ps-btn ps-btn-accent ps-btn-block" disabled="disabled">Render Final HQ</button>
+    </section>
+
+    <!-- Final Variations Switcher Bar -->
+    <section id="variationsSection" class="panel-section hidden">
+      <div class="variations-bar">
+        <button id="varPrevBtn" type="button" class="ps-btn ps-btn-sm">&lt;</button>
+        <span id="varCounterLabel" class="var-counter">1 / 1</span>
+        <button id="varNextBtn" type="button" class="ps-btn ps-btn-sm">&gt;</button>
+        <button id="renderAnotherSeedBtn" type="button" class="ps-btn ps-btn-sm ps-btn-flex">Render Another Seed</button>
+      </div>
+      <div id="activeGroupLabel" class="group-hint"></div>
+    </section>
+
+    <!-- Collapsible Advanced Drawer (Closed by Default) -->
+    <section class="panel-section drawer-section">
+      <button id="advancedToggleBtn" type="button" class="drawer-header" aria-expanded="false">
+        <span>Advanced Settings</span>
+        <span id="advancedChevron" class="chevron">&#9656;</span>
+      </button>
+      <div id="advancedDrawer" class="drawer-body hidden">
+        <div class="form-row">
+          <label for="modelPresetSelect" class="form-label">Model Preset</label>
+          <select id="modelPresetSelect" class="ps-select"></select>
+        </div>
+
+        <div class="form-row">
+          <label for="upscalerPresetSelect" class="form-label">Upscaler Preset</label>
+          <select id="upscalerPresetSelect" class="ps-select"></select>
+        </div>
+
+        <div class="form-row">
+          <label for="hardwareProfileSelect" class="form-label">Hardware Profile</label>
+          <select id="hardwareProfileSelect" class="ps-select">
+            <option value="auto">Auto Detect</option>
+            <option value="ultra_low">Ultra-Low (4-6 GB VRAM)</option>
+            <option value="mid">Mid (8-12 GB VRAM)</option>
+            <option value="high">High Warm (16+ GB VRAM)</option>
+          </select>
+        </div>
+
+        <div class="form-row">
+          <label for="draftFinalModeSelect" class="form-label">Draft &rarr; Final</label>
+          <select id="draftFinalModeSelect" class="ps-select">
+            <option value="seed_rerender">Seed Re-render (Full Quality)</option>
+            <option value="strict_layout_lock">Strict Layout Lock (Refine)</option>
+          </select>
+        </div>
+
+        <div class="form-row-grid">
+          <div class="form-col">
+            <label for="draftStepsInput" class="form-label">Draft Steps</label>
+            <input id="draftStepsInput" type="number" class="ps-input" min="2" max="16" value="4" />
+          </div>
+          <div class="form-col">
+            <label for="finalStepsInput" class="form-label">Final Steps</label>
+            <input id="finalStepsInput" type="number" class="ps-input" min="4" max="32" value="8" />
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label for="seedInput" class="form-label">Seed (-1 = Random)</label>
+          <div class="inline-control">
+            <input id="seedInput" type="number" class="ps-input" value="-1" />
+            <label class="toggle-inline compact">
+              <input type="checkbox" id="seedLockToggle" />
+              <span>Lock</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="form-row-grid">
+          <div class="form-col">
+            <label for="contextPaddingInput" class="form-label">Padding %</label>
+            <input id="contextPaddingInput" type="number" class="ps-input" min="0" max="150" value="35" />
+          </div>
+          <div class="form-col">
+            <label for="maskFeatherInput" class="form-label">Feather px</label>
+            <input id="maskFeatherInput" type="number" class="ps-input" min="0" max="64" value="4" />
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label for="edgeBlendSelect" class="form-label">Edge Blend</label>
+          <select id="edgeBlendSelect" class="ps-select">
+            <option value="delta_lab">Delta-LAB Color Calibration</option>
+            <option value="color_match">Color Match</option>
+            <option value="feather">Inward Feather Only</option>
+          </select>
+        </div>
+
+        <div class="form-row-grid">
+          <label class="toggle-inline">
+            <input type="checkbox" id="grainMatchToggle" checked="checked" />
+            <span>Grain Match</span>
+          </label>
+          <label class="toggle-inline">
+            <input type="checkbox" id="lockAlphaToggle" />
+            <span>Lock Original Alpha</span>
+          </label>
+        </div>
+
+        <div class="form-row-grid drawer-actions">
+          <button id="freeVramBtn" type="button" class="ps-btn ps-btn-sm">Free VRAM Now</button>
+          <button id="stopBackendBtn" type="button" class="ps-btn ps-btn-sm ps-btn-danger">Stop Backend</button>
+        </div>
+      </div>
+    </section>
+
+    <footer class="panel-footer">
+      <span id="configSourceLabel" class="footer-note">Config: defaults</span>
+      <span id="statusMessageFooter" class="footer-note">Offline Local</span>
+    </footer>
+  </div>
+
+  <!-- Strict ES5 script load order -->
+  <script src="./lib/CSInterface.js"></script>
+  <script src="./js/config_loader.js"></script>
+  <script src="./js/ipc_client.js"></script>
+  <script src="./js/backend_launcher.js"></script>
+  <script src="./js/app.js"></script>
+</body>
+</html>

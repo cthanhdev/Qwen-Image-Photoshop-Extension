@@ -1,0 +1,954 @@
+/* Main ES5 CEP Panel controller for Qwen Image AI (CC 2015 - 2025+). */
+(function (global) {
+    "use strict";
+
+    var MAX_REFS = 10;
+    var STAGES = ["Export", "Encode", "Diffusion", "Decode", "Blend", "Import"];
+    var MODE_LABELS = {
+        generative_fill: "Generative Fill",
+        generative_expand: "Expand",
+        global_edit: "Global Edit",
+        multi_reference: "Multi-Ref",
+        text_to_image: "Text-to-Image"
+    };
+
+    var state = {
+        cs: null,
+        config: null,
+        ipc: null,
+        launcher: null,
+        online: false,
+        running: false,
+        activeJobId: "",
+        activeSessionId: "",
+        docContext: null,
+        lastExport: null,
+        rgbaUserOverride: null,
+        refs: [],
+        draftCandidates: [],
+        selectedDraftIndex: -1,
+        activeGroupName: "",
+        variationCount: 0,
+        variationIndex: 0,
+        statusData: null,
+        pollTimer: null
+    };
+
+    function el(id) {
+        return document.getElementById(id);
+    }
+
+    function addClass(node, cls) {
+        if (!node) {
+            return;
+        }
+        var cur = " " + node.className + " ";
+        if (cur.indexOf(" " + cls + " ") === -1) {
+            node.className = (node.className ? node.className + " " : "") + cls;
+        }
+    }
+
+    function removeClass(node, cls) {
+        if (!node) {
+            return;
+        }
+        var parts = node.className.split(/\s+/);
+        var kept = [];
+        var i;
+        for (i = 0; i < parts.length; i++) {
+            if (parts[i] && parts[i] !== cls) {
+                kept.push(parts[i]);
+            }
+        }
+        node.className = kept.join(" ");
+    }
+
+    function hasClass(node, cls) {
+        if (!node) {
+            return false;
+        }
+        return (" " + node.className + " ").indexOf(" " + cls + " ") !== -1;
+    }
+
+    function setText(id, text) {
+        var node = el(id);
+        if (node) {
+            node.textContent = String(text);
+        }
+    }
+
+    function showError(msg) {
+        var banner = el("errorBanner");
+        if (!banner) {
+            return;
+        }
+        if (!msg) {
+            banner.textContent = "";
+            addClass(banner, "hidden");
+            return;
+        }
+        banner.textContent = String(msg);
+        removeClass(banner, "hidden");
+    }
+
+    function setConnectionStatus(statusKey, labelText) {
+        var dot = el("statusDot");
+        removeClass(dot, "status-online");
+        removeClass(dot, "status-starting");
+        removeClass(dot, "status-offline");
+        if (statusKey === "online") {
+            addClass(dot, "status-online");
+            state.online = true;
+        } else if (statusKey === "starting") {
+            addClass(dot, "status-starting");
+            state.online = false;
+        } else {
+            addClass(dot, "status-offline");
+            state.online = false;
+        }
+        setText("statusText", labelText);
+    }
+
+    function updateTransportBadge(mode) {
+        var badge = el("transportBadge");
+        if (!badge) {
+            return;
+        }
+        badge.textContent = mode;
+        removeClass(badge, "badge-muted");
+        removeClass(badge, "badge-warn");
+        if (mode === "File-IPC") {
+            addClass(badge, "badge-warn");
+        } else {
+            addClass(badge, "badge-muted");
+        }
+    }
+
+    function setProgressStage(stageName, pct, message) {
+        var wrap = el("progressWrap");
+        removeClass(wrap, "hidden");
+
+        var targetIdx = -1;
+        var i;
+        for (i = 0; i < STAGES.length; i++) {
+            if (STAGES[i].toLowerCase() === String(stageName || "").toLowerCase()) {
+                targetIdx = i;
+                break;
+            }
+        }
+        for (i = 0; i < STAGES.length; i++) {
+            var pill = el("stage" + STAGES[i]);
+            if (!pill) {
+                continue;
+            }
+            removeClass(pill, "stage-active");
+            removeClass(pill, "stage-done");
+            if (targetIdx >= 0 && i < targetIdx) {
+                addClass(pill, "stage-done");
+            } else if (i === targetIdx) {
+                addClass(pill, "stage-active");
+            }
+        }
+
+        var clamped = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+        el("progressBarFill").style.width = String(clamped) + "%";
+        setText("progressMessage", message || stageName || "Working...");
+    }
+
+    function hideProgress() {
+        addClass(el("progressWrap"), "hidden");
+    }
+
+    function setRunning(isRunning) {
+        state.running = isRunning;
+        var primaryBtn = el("primaryActionBtn");
+        var renderFinalBtn = el("renderFinalBtn");
+        if (isRunning) {
+            primaryBtn.textContent = "Cancel";
+            removeClass(primaryBtn, "ps-btn-primary");
+            addClass(primaryBtn, "ps-btn-danger");
+            renderFinalBtn.disabled = true;
+        } else {
+            primaryBtn.textContent = "Generate 3 Drafts";
+            removeClass(primaryBtn, "ps-btn-danger");
+            addClass(primaryBtn, "ps-btn-primary");
+            renderFinalBtn.disabled = (state.selectedDraftIndex < 0 || !state.activeSessionId);
+        }
+    }
+
+    function toFileUrl(filePath) {
+        if (!filePath) {
+            return "";
+        }
+        var s = String(filePath);
+        if (s.indexOf("file://") === 0 || s.indexOf("data:") === 0 || s.indexOf("http://") === 0 || s.indexOf("https://") === 0) {
+            return s;
+        }
+        var normalized = s.replace(/\\/g, "/");
+        if (normalized.charAt(0) !== "/") {
+            normalized = "/" + normalized;
+        }
+        return "file://" + encodeURI(normalized) + "?t=" + String((new Date()).getTime());
+    }
+
+    function evalHostJson(scriptCall, callback) {
+        state.cs.evalScript(scriptCall, function (raw) {
+            if (!raw || raw === "EvalScript error.") {
+                callback(new Error("ExtendScript call failed"), null);
+                return;
+            }
+            var parsed = null;
+            try {
+                parsed = JSON.parse(raw);
+            } catch (err) {
+                callback(new Error("Invalid JSON from host: " + raw), null);
+                return;
+            }
+            if (parsed && parsed.ok === false) {
+                callback(new Error(parsed.error || "Host operation failed"), parsed);
+                return;
+            }
+            callback(null, parsed);
+        });
+    }
+
+    function getActiveMode() {
+        var manual = el("modeSelect").value;
+        if (manual && manual !== "auto") {
+            return manual;
+        }
+        if (state.refs.length > 0) {
+            return "multi_reference";
+        }
+        if (state.docContext && state.docContext.detectedMode) {
+            return state.docContext.detectedMode;
+        }
+        return "generative_fill";
+    }
+
+    function syncModeAndRgbaUi() {
+        var mode = getActiveMode();
+        var label = MODE_LABELS[mode] || mode;
+        setText("modeBadge", label);
+
+        var rgbaCheck = el("rgbaToggle");
+        var rgbaWrap = el("rgbaToggleLabel");
+        if (mode === "generative_expand") {
+            rgbaCheck.checked = false;
+            rgbaCheck.disabled = true;
+            addClass(rgbaWrap, "toggle-disabled");
+        } else {
+            rgbaCheck.disabled = false;
+            removeClass(rgbaWrap, "toggle-disabled");
+            if (state.rgbaUserOverride !== null) {
+                rgbaCheck.checked = !!state.rgbaUserOverride;
+            } else if (state.docContext) {
+                rgbaCheck.checked = !!state.docContext.hasTransparency;
+            }
+        }
+    }
+
+    function makeJobWorkDir(tag) {
+        var base = (state.config && state.config.workDir) ? state.config.workDir : "runtime/jobs";
+        var id = global.QwenGenerateId ? global.QwenGenerateId(tag || "job") : ("job_" + String((new Date()).getTime()));
+        if (state.config && state.config.hasNode && global.QwenConfigLoader) {
+            var req = global.QwenConfigLoader.getNodeRequire();
+            if (req) {
+                try {
+                    var pathMod = req("path");
+                    return pathMod.join(base, id);
+                } catch (err) {
+                    /* Fallback to slash join. */
+                }
+            }
+        }
+        return base + "/" + id;
+    }
+
+    function sanitizeGroupName(prompt) {
+        var clean = String(prompt || "Generation").replace(/[\r\n\t]+/g, " ").replace(/^\s+|\s+$/g, "");
+        if (clean.length > 26) {
+            clean = clean.slice(0, 26) + "...";
+        }
+        return "[Qwen AI] " + (clean || "Result");
+    }
+
+    function updateStatusHeader(status) {
+        state.statusData = status;
+        var hw = (status && (status.hardware || status.hw)) || {};
+        var prof = (status && status.profile) || {};
+        var profName = prof.name || (typeof status.hardware_profile === "string" ? status.hardware_profile : "auto");
+        var vramMb = Number(hw.vram_mb || 0);
+        var vramLabel = vramMb > 0 ? (" " + (vramMb / 1024).toFixed(1) + "G") : "";
+        setText("gpuProfileBadge", String(profName) + vramLabel);
+
+        var maxDim = prof.max_render_dim || status.max_render_dim || 0;
+        setText("maxResBadge", maxDim ? ("Cap: " + String(maxDim) + "px") : "Cap: --");
+    }
+
+    function populatePresets(presets) {
+        var modelSel = el("modelPresetSelect");
+        var upscalerSel = el("upscalerPresetSelect");
+        if (!modelSel || !upscalerSel || !presets) {
+            return;
+        }
+
+        var models = presets.models || presets.model_presets || [];
+        var upscalers = presets.upscalers || presets.upscaler_presets || [];
+        var i;
+
+        modelSel.innerHTML = "";
+        for (i = 0; i < models.length; i++) {
+            var optM = document.createElement("option");
+            optM.value = models[i].id;
+            optM.textContent = models[i].name || models[i].id;
+            if (state.config && models[i].id === state.config.defaultModelPreset) {
+                optM.selected = true;
+            }
+            modelSel.appendChild(optM);
+        }
+
+        upscalerSel.innerHTML = "";
+        for (i = 0; i < upscalers.length; i++) {
+            var optU = document.createElement("option");
+            optU.value = upscalers[i].id;
+            optU.textContent = upscalers[i].name || upscalers[i].id;
+            if (state.config && upscalers[i].id === state.config.defaultUpscalerPreset) {
+                optU.selected = true;
+            }
+            upscalerSel.appendChild(optU);
+        }
+    }
+
+    function renderResolutionPlanText(plan, maskW, maskH) {
+        if (!plan) {
+            if (maskW && maskH) {
+                setText("resolutionPlanBadge", "Selection: " + String(maskW) + "x" + String(maskH));
+            } else {
+                setText("resolutionPlanBadge", "No selection (full canvas)");
+            }
+            return;
+        }
+        var finalW = plan.final_w || maskW;
+        var finalH = plan.final_h || maskH;
+        var summary = "Mask: " + String(maskW) + "x" + String(maskH) + " -> Final " + String(finalW) + "x" + String(finalH);
+        if (plan.needs_upscale) {
+            summary += " + Auto Upscale";
+        } else if (plan.zone === "zone1_pad_to_floor") {
+            summary += " (Padded)";
+        }
+        setText("resolutionPlanBadge", summary);
+    }
+
+    function requestPlanPreview() {
+        if (!state.docContext || !state.docContext.hasDocument) {
+            setText("resolutionPlanBadge", "Open a Photoshop document");
+            return;
+        }
+        var ctx = state.docContext;
+        var bounds = ctx.selectionBounds || [0, 0, ctx.docWidth, ctx.docHeight];
+        var maskW = Math.max(1, bounds[2] - bounds[0]);
+        var maskH = Math.max(1, bounds[3] - bounds[1]);
+
+        if (!state.online) {
+            renderResolutionPlanText(null, maskW, maskH);
+            return;
+        }
+
+        var padPct = parseFloat(el("contextPaddingInput").value);
+        if (isNaN(padPct) || padPct < 0) {
+            padPct = 35;
+        }
+
+        var payload = {
+            mask_w: maskW,
+            mask_h: maskH,
+            doc_w: ctx.docWidth,
+            doc_h: ctx.docHeight,
+            bbox: bounds,
+            hardware_profile: el("hardwareProfileSelect").value || "auto",
+            padding_ratio: padPct / 100.0,
+            draft_steps: parseInt(el("draftStepsInput").value, 10) || 4,
+            final_steps: parseInt(el("finalStepsInput").value, 10) || 8
+        };
+
+        state.ipc.planResolution(payload, function (err, planData) {
+            if (err || !planData) {
+                renderResolutionPlanText(null, maskW, maskH);
+                return;
+            }
+            var plan = planData.plan || planData;
+            renderResolutionPlanText(plan, maskW, maskH);
+        });
+    }
+
+    function refreshDocumentContext(callback) {
+        evalHostJson("$.global.QwenHost.getDocumentContext()", function (err, ctx) {
+            if (err || !ctx) {
+                state.docContext = null;
+                setText("resolutionPlanBadge", "No active document");
+                if (callback) {
+                    callback(err, null);
+                }
+                return;
+            }
+            state.docContext = ctx;
+            syncModeAndRgbaUi();
+            requestPlanPreview();
+            if (callback) {
+                callback(null, ctx);
+            }
+        });
+    }
+
+    function renderRefTray() {
+        var tray = el("refTray");
+        setText("refCountLabel", String(state.refs.length));
+        setText("refMaxLabel", String(MAX_REFS));
+        tray.innerHTML = "";
+
+        if (state.refs.length === 0) {
+            var empty = document.createElement("span");
+            empty.className = "ref-empty";
+            empty.textContent = "No references added";
+            tray.appendChild(empty);
+            return;
+        }
+
+        var i;
+        for (i = 0; i < state.refs.length; i++) {
+            (function (idx) {
+                var item = state.refs[idx];
+                var chip = document.createElement("span");
+                chip.className = "ref-chip";
+
+                var nameSpan = document.createElement("span");
+                nameSpan.className = "ref-chip-name";
+                nameSpan.textContent = item.name || ("Ref " + String(idx + 1));
+                nameSpan.title = item.path;
+
+                var rm = document.createElement("span");
+                rm.className = "ref-chip-remove";
+                rm.textContent = "x";
+                rm.title = "Remove reference";
+                rm.onclick = function () {
+                    state.refs.splice(idx, 1);
+                    renderRefTray();
+                    syncModeAndRgbaUi();
+                };
+
+                chip.appendChild(nameSpan);
+                chip.appendChild(rm);
+                tray.appendChild(chip);
+            })(i);
+        }
+    }
+
+    function addActiveLayerRef() {
+        if (state.refs.length >= MAX_REFS) {
+            showError("Maximum " + String(MAX_REFS) + " reference images allowed.");
+            return;
+        }
+        showError("");
+        var outPath = makeJobWorkDir("refs") + "/layer_ref_" + String((new Date()).getTime()) + ".png";
+        var call = "$.global.QwenHost.exportActiveLayerAsRef(" + JSON.stringify(outPath) + ")";
+        evalHostJson(call, function (err, res) {
+            if (err || !res) {
+                showError(err ? err.message : "Failed to export active layer.");
+                return;
+            }
+            state.refs.push({ name: res.name || "Layer", path: res.path });
+            renderRefTray();
+            syncModeAndRgbaUi();
+        });
+    }
+
+    function addFileRef() {
+        if (state.refs.length >= MAX_REFS) {
+            showError("Maximum " + String(MAX_REFS) + " reference images allowed.");
+            return;
+        }
+        showError("");
+        evalHostJson("$.global.QwenHost.browseImageFile()", function (err, res) {
+            if (err || !res || res.cancelled || !res.path) {
+                return;
+            }
+            state.refs.push({ name: res.name || "File", path: res.path });
+            renderRefTray();
+            syncModeAndRgbaUi();
+        });
+    }
+
+    function clearRefs() {
+        state.refs = [];
+        renderRefTray();
+        syncModeAndRgbaUi();
+    }
+
+    function selectDraftCard(idx) {
+        state.selectedDraftIndex = idx;
+        var i;
+        for (i = 0; i < 3; i++) {
+            var card = el("draftCard" + String(i));
+            if (i === idx) {
+                addClass(card, "selected");
+            } else {
+                removeClass(card, "selected");
+            }
+        }
+        el("renderFinalBtn").disabled = (state.running || idx < 0 || !state.activeSessionId);
+    }
+
+    function showDraftCandidates(sessionId, candidates) {
+        state.activeSessionId = sessionId || "";
+        state.draftCandidates = candidates || [];
+        removeClass(el("draftSection"), "hidden");
+        setText("draftSessionBadge", sessionId ? sessionId.slice(0, 8) : "--");
+
+        var i;
+        for (i = 0; i < 3; i++) {
+            var card = el("draftCard" + String(i));
+            var img = el("draftImg" + String(i));
+            var seedEl = el("draftSeed" + String(i));
+            removeClass(card, "selected");
+            if (i < state.draftCandidates.length) {
+                var c = state.draftCandidates[i];
+                var previewSrc = c.preview_path || c.image_path || c.path || c.url || "";
+                img.src = toFileUrl(previewSrc);
+                seedEl.textContent = "Seed " + String(c.seed);
+                removeClass(card, "hidden");
+            } else {
+                img.src = "";
+                seedEl.textContent = "Seed --";
+                addClass(card, "hidden");
+            }
+        }
+        selectDraftCard(state.draftCandidates.length > 0 ? 0 : -1);
+    }
+
+    function updateVariationsUi() {
+        var sec = el("variationsSection");
+        if (!state.activeGroupName || state.variationCount <= 0) {
+            addClass(sec, "hidden");
+            return;
+        }
+        removeClass(sec, "hidden");
+        setText("varCounterLabel", String(state.variationIndex + 1) + " / " + String(state.variationCount));
+        setText("activeGroupLabel", state.activeGroupName);
+    }
+
+    function stopProgressPolling() {
+        if (state.pollTimer) {
+            clearInterval(state.pollTimer);
+            state.pollTimer = null;
+        }
+    }
+
+    function startJobProgressPolling(jobId) {
+        stopProgressPolling();
+        if (!jobId) {
+            return;
+        }
+        state.pollTimer = setInterval(function () {
+            if (!state.running) {
+                stopProgressPolling();
+                return;
+            }
+            state.ipc.getJobStatus(jobId, function (err, job) {
+                if (err || !job) {
+                    return;
+                }
+                var stage = job.stage || "Diffusion";
+                var pct = job.progress !== undefined ? job.progress : (job.percent || 50);
+                setProgressStage(stage, pct, job.message || stage);
+            });
+        }, 800);
+    }
+
+    function collectAdvancedOptions() {
+        var padPct = parseFloat(el("contextPaddingInput").value);
+        if (isNaN(padPct) || padPct < 0) {
+            padPct = 35;
+        }
+        var featherPx = parseInt(el("maskFeatherInput").value, 10);
+        if (isNaN(featherPx) || featherPx < 0) {
+            featherPx = 4;
+        }
+        var seedVal = parseInt(el("seedInput").value, 10);
+        if (isNaN(seedVal)) {
+            seedVal = -1;
+        }
+        return {
+            modelPreset: el("modelPresetSelect").value || state.config.defaultModelPreset,
+            upscalerPreset: el("upscalerPresetSelect").value || state.config.defaultUpscalerPreset,
+            hardwareProfile: el("hardwareProfileSelect").value || "auto",
+            strictLayoutLock: (el("draftFinalModeSelect").value === "strict_layout_lock"),
+            draftSteps: parseInt(el("draftStepsInput").value, 10) || 4,
+            finalSteps: parseInt(el("finalStepsInput").value, 10) || 8,
+            seed: seedVal,
+            seedLocked: !!el("seedLockToggle").checked,
+            paddingRatio: padPct / 100.0,
+            featherPx: featherPx,
+            edgeBlend: el("edgeBlendSelect").value || "delta_lab",
+            grainMatch: !!el("grainMatchToggle").checked,
+            lockOriginalAlpha: !!el("lockAlphaToggle").checked
+        };
+    }
+
+    function handleGenerateDrafts() {
+        if (state.running) {
+            state.ipc.cancelJob(state.activeJobId, function () {
+                stopProgressPolling();
+                setRunning(false);
+                hideProgress();
+                showError("Generation cancelled.");
+            });
+            return;
+        }
+
+        if (!state.online) {
+            showError("Backend is offline. Wait for startup or start local backend.");
+            return;
+        }
+
+        var prompt = el("promptInput").value.replace(/^\s+|\s+$/g, "");
+        if (!prompt) {
+            showError("Please enter a prompt first.");
+            return;
+        }
+
+        showError("");
+        setRunning(true);
+        setProgressStage("Export", 10, "Exporting dual-view RGBA assets...");
+
+        var adv = collectAdvancedOptions();
+        var mode = getActiveMode();
+        var workDir = makeJobWorkDir("draft");
+        var expandFlag = (mode === "generative_expand") ? "true" : "false";
+        var exportScript = "$.global.QwenHost.exportDualViewAssets(" +
+            JSON.stringify(workDir) + "," +
+            String(adv.paddingRatio) + "," +
+            expandFlag + ")";
+
+        evalHostJson(exportScript, function (expErr, expRes) {
+            if (expErr || !expRes) {
+                setRunning(false);
+                hideProgress();
+                showError(expErr ? expErr.message : "Failed to export document assets.");
+                return;
+            }
+            state.lastExport = expRes;
+            state.activeGroupName = sanitizeGroupName(prompt);
+
+            var refPaths = [];
+            var i;
+            for (i = 0; i < state.refs.length; i++) {
+                refPaths.push(state.refs[i].path);
+            }
+
+            var jobId = global.QwenGenerateId ? global.QwenGenerateId("draft") : ("draft_" + String((new Date()).getTime()));
+            state.activeJobId = jobId;
+
+            var preserveRgba = (mode === "generative_expand") ? false : !!el("rgbaToggle").checked;
+            var payload = {
+                job_id: jobId,
+                mode: mode,
+                prompt: prompt,
+                local_crop_path: expRes.localCropPath,
+                local_mask_path: expRes.localMaskPath,
+                global_overview_path: expRes.globalOverviewPath || null,
+                skip_global_overview: !!expRes.skipGlobalOverview,
+                ref_images: refPaths,
+                bbox: expRes.bbox,
+                doc_w: expRes.docWidth,
+                doc_h: expRes.docHeight,
+                crop_w: expRes.cropWidth,
+                crop_h: expRes.cropHeight,
+                preserve_rgba: preserveRgba,
+                model_preset: adv.modelPreset,
+                upscaler_preset: adv.upscalerPreset,
+                hardware_profile: adv.hardwareProfile,
+                draft_steps: adv.draftSteps,
+                final_steps: adv.finalSteps,
+                padding_ratio: adv.paddingRatio,
+                seed: adv.seedLocked ? adv.seed : -1
+            };
+
+            setProgressStage("Encode", 25, "Encoding prompt & context...");
+            startJobProgressPolling(jobId);
+
+            state.ipc.generateDrafts(payload, {
+                jobId: jobId,
+                onProgress: function (prog) {
+                    if (prog) {
+                        setProgressStage(prog.stage || "Diffusion", prog.progress || 50, prog.message || "Generating drafts...");
+                    }
+                }
+            }, function (apiErr, res) {
+                stopProgressPolling();
+                setRunning(false);
+                if (apiErr || !res) {
+                    hideProgress();
+                    showError(apiErr ? apiErr.message : "Draft generation failed.");
+                    return;
+                }
+                setProgressStage("Decode", 100, "3 draft candidates ready");
+                if (res.plan) {
+                    var b = expRes.selectionBounds || expRes.bbox;
+                    renderResolutionPlanText(res.plan, b[2] - b[0], b[3] - b[1]);
+                }
+                var candidates = res.candidates || res.drafts || [];
+                showDraftCandidates(res.session_id || jobId, candidates);
+                setTimeout(hideProgress, 900);
+            });
+        });
+    }
+
+    function executeFinalRender(chosenSeed) {
+        if (state.running) {
+            return;
+        }
+        if (!state.activeSessionId) {
+            showError("Generate drafts first before rendering Final HQ.");
+            return;
+        }
+        if (!state.online) {
+            showError("Backend is offline.");
+            return;
+        }
+
+        showError("");
+        setRunning(true);
+        setProgressStage("Diffusion", 30, "Rendering Final HQ (seed " + String(chosenSeed) + ")...");
+
+        var adv = collectAdvancedOptions();
+        var jobId = global.QwenGenerateId ? global.QwenGenerateId("final") : ("final_" + String((new Date()).getTime()));
+        state.activeJobId = jobId;
+
+        var payload = {
+            job_id: jobId,
+            session_id: state.activeSessionId,
+            seed: Number(chosenSeed),
+            strict_layout_lock: adv.strictLayoutLock,
+            lock_original_alpha: adv.lockOriginalAlpha,
+            edge_blend: adv.edgeBlend,
+            feather_px: adv.featherPx,
+            grain_match: adv.grainMatch,
+            final_steps: adv.finalSteps,
+            upscaler_preset: adv.upscalerPreset,
+            hardware_profile: adv.hardwareProfile
+        };
+
+        startJobProgressPolling(jobId);
+
+        state.ipc.renderFinal(payload, {
+            jobId: jobId,
+            onProgress: function (prog) {
+                if (prog) {
+                    setProgressStage(prog.stage || "Diffusion", prog.progress || 65, prog.message || "Rendering final...");
+                }
+            }
+        }, function (apiErr, res) {
+            stopProgressPolling();
+            if (apiErr || !res) {
+                setRunning(false);
+                hideProgress();
+                showError(apiErr ? apiErr.message : "Final render failed.");
+                return;
+            }
+            var finalPath = res.output_path || res.final_path || res.png_path || "";
+            var bbox = res.bbox || (state.lastExport ? state.lastExport.bbox : [0, 0, 0, 0]);
+            var nextVarNum = state.variationCount + 1;
+            var varLabel = "Var " + String(nextVarNum) + " (s" + String(chosenSeed) + ")";
+
+            setProgressStage("Import", 92, "Inserting RGBA layer into Photoshop...");
+
+            var importCall = "$.global.QwenHost.importFinalResult(" +
+                JSON.stringify(finalPath) + "," +
+                JSON.stringify(JSON.stringify(bbox)) + "," +
+                JSON.stringify(state.activeGroupName || "[Qwen AI] Result") + "," +
+                JSON.stringify(varLabel) + ")";
+
+            evalHostJson(importCall, function (impErr, impRes) {
+                setRunning(false);
+                if (impErr || !impRes) {
+                    hideProgress();
+                    showError(impErr ? impErr.message : "Failed to import result into Photoshop.");
+                    return;
+                }
+                setProgressStage("Import", 100, "Inserted " + varLabel);
+                state.activeGroupName = impRes.groupName || state.activeGroupName;
+                state.variationCount = impRes.totalVariations || nextVarNum;
+                state.variationIndex = impRes.activeIndex !== undefined ? impRes.activeIndex : (state.variationCount - 1);
+                updateVariationsUi();
+                setTimeout(hideProgress, 1000);
+            });
+        });
+    }
+
+    function handleRenderFinalClick() {
+        if (state.selectedDraftIndex < 0 || state.selectedDraftIndex >= state.draftCandidates.length) {
+            showError("Select one draft candidate first.");
+            return;
+        }
+        var picked = state.draftCandidates[state.selectedDraftIndex];
+        executeFinalRender(picked.seed);
+    }
+
+    function handleRenderAnotherSeed() {
+        var newSeed = Math.floor(Math.random() * 2147483646) + 1;
+        executeFinalRender(newSeed);
+    }
+
+    function switchVariationByDelta(delta) {
+        if (!state.activeGroupName || state.variationCount <= 0) {
+            return;
+        }
+        var target = (state.variationIndex + delta + state.variationCount) % state.variationCount;
+        var call = "$.global.QwenHost.switchVariation(" +
+            JSON.stringify(state.activeGroupName) + "," +
+            String(target) + ")";
+        evalHostJson(call, function (err, res) {
+            if (err || !res) {
+                showError(err ? err.message : "Could not switch variation.");
+                return;
+            }
+            state.variationIndex = res.activeIndex;
+            state.variationCount = res.totalVariations;
+            updateVariationsUi();
+        });
+    }
+
+    function toggleAdvancedDrawer() {
+        var drawer = el("advancedDrawer");
+        var btn = el("advancedToggleBtn");
+        var chev = el("advancedChevron");
+        var isHidden = hasClass(drawer, "hidden");
+        if (isHidden) {
+            removeClass(drawer, "hidden");
+            btn.setAttribute("aria-expanded", "true");
+            chev.innerHTML = "&#9662;";
+        } else {
+            addClass(drawer, "hidden");
+            btn.setAttribute("aria-expanded", "false");
+            chev.innerHTML = "&#9656;";
+        }
+    }
+
+    function handleFreeVram() {
+        if (!state.online) {
+            showError("Backend is offline.");
+            return;
+        }
+        showError("");
+        state.ipc.freeVram(function (err) {
+            if (err) {
+                showError("Free VRAM failed: " + err.message);
+                return;
+            }
+            setText("statusMessageFooter", "VRAM freed");
+        });
+    }
+
+    function handleStopBackend() {
+        state.launcher.stopLocalBackend(function (err, info) {
+            if (err) {
+                showError("Stop backend failed: " + err.message);
+                return;
+            }
+            if (info && info.stopped) {
+                setConnectionStatus("offline", "Stopped");
+                setText("statusMessageFooter", "Local backend stopped");
+            } else {
+                setText("statusMessageFooter", (info && info.reason) ? info.reason : "External backend");
+            }
+        });
+    }
+
+    function fetchBackendMetadata() {
+        state.ipc.getStatus(function (err, status) {
+            if (!err && status) {
+                updateStatusHeader(status);
+            }
+        });
+        state.ipc.getPresets(function (err, presets) {
+            if (!err && presets) {
+                populatePresets(presets);
+            }
+        });
+        requestPlanPreview();
+    }
+
+    function bindEvents() {
+        el("refreshCtxBtn").onclick = function () {
+            refreshDocumentContext();
+        };
+        el("modeSelect").onchange = function () {
+            syncModeAndRgbaUi();
+        };
+        el("rgbaToggle").onchange = function () {
+            state.rgbaUserOverride = !!el("rgbaToggle").checked;
+        };
+        el("addLayerRefBtn").onclick = addActiveLayerRef;
+        el("addFileRefBtn").onclick = addFileRef;
+        el("clearRefsBtn").onclick = clearRefs;
+        el("primaryActionBtn").onclick = handleGenerateDrafts;
+        el("renderFinalBtn").onclick = handleRenderFinalClick;
+        el("varPrevBtn").onclick = function () {
+            switchVariationByDelta(-1);
+        };
+        el("varNextBtn").onclick = function () {
+            switchVariationByDelta(1);
+        };
+        el("renderAnotherSeedBtn").onclick = handleRenderAnotherSeed;
+        el("advancedToggleBtn").onclick = toggleAdvancedDrawer;
+        el("hardwareProfileSelect").onchange = requestPlanPreview;
+        el("contextPaddingInput").onchange = requestPlanPreview;
+        el("freeVramBtn").onclick = handleFreeVram;
+        el("stopBackendBtn").onclick = handleStopBackend;
+
+        var i;
+        for (i = 0; i < 3; i++) {
+            (function (idx) {
+                el("draftCard" + String(idx)).onclick = function () {
+                    selectDraftCard(idx);
+                };
+            })(i);
+        }
+    }
+
+    function init() {
+        state.cs = new global.CSInterface();
+        state.config = global.QwenConfigLoader.loadConfig(state.cs);
+        state.ipc = new global.QwenIPCClient(state.config, updateTransportBadge);
+        state.launcher = new global.QwenBackendLauncher(state.config, state.ipc);
+
+        setText("configSourceLabel", "Config: " + state.config.source);
+        el("hardwareProfileSelect").value = state.config.hardwareProfile || "auto";
+
+        bindEvents();
+        renderRefTray();
+        refreshDocumentContext();
+
+        setConnectionStatus("starting", "Connecting...");
+        state.launcher.ensureRunning(function (msg) {
+            setConnectionStatus("starting", msg);
+        }, function (err, info) {
+            if (err) {
+                setConnectionStatus("offline", "Offline");
+                setText("statusMessageFooter", err.message);
+                return;
+            }
+            var mode = (info && info.transport) ? info.transport : state.ipc.getTransport();
+            updateTransportBadge(mode);
+            setConnectionStatus("online", info && info.launched ? "Online (Local)" : "Online");
+            fetchBackendMetadata();
+        });
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", init);
+    } else {
+        init();
+    }
+})(window);
