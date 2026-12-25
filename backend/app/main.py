@@ -31,7 +31,7 @@ from .image_pipeline import (
     wrap_prompt_with_context,
 )
 from .ipc_watcher import FileIPCWatcher
-from .planner import ResolutionPlan, plan_resolution
+from .planner import ResolutionPlan, get_supported_render_tiers, plan_resolution
 from .presets import ModelPreset, PresetRegistry, UpscalerPreset
 from .schemas import (
     CancelJobResponse,
@@ -300,20 +300,27 @@ class BackendService:
         )
 
     def presets(self) -> PresetsResponse:
-        """List all configured model and upscaler presets."""
+        """List all configured model presets, upscaler presets, and model-native render tiers."""
         models = [m.model_dump() for m in self.registry.list_models()]
         upscalers = [u.model_dump() for u in self.registry.list_upscalers()]
         return PresetsResponse(
             models=models,
             upscalers=upscalers,
+            render_tiers=get_supported_render_tiers(),
             default_model_preset=self.settings.default_model_preset,
             default_upscaler_preset=self.settings.default_upscaler_preset,
         )
 
+    def _effective_vram_safety_cap(self, requested: bool | None) -> bool:
+        if requested is not None:
+            return bool(requested)
+        return bool(self.settings.enable_vram_safety_cap)
+
     def plan(self, req: PlanRequest) -> PlanResponse:
-        """Compute the 3-zone resolution plan, spatial hint, and transparency state."""
+        """Compute the mask-driven 4-tier resolution plan, spatial hint, and RGBA state."""
         _, profile = self._get_hardware_and_profile(req.hardware_profile)
         preset = self._get_model_preset(req.model_preset_id)
+        vram_cap = self._effective_vram_safety_cap(req.vram_safety_cap)
         res_plan = plan_resolution(
             mask_w=req.mask_w,
             mask_h=req.mask_h,
@@ -323,6 +330,7 @@ class BackendService:
             base_padding_ratio=req.base_padding_ratio,
             final_steps=req.final_steps or preset.steps,
             draft_steps=req.draft_steps or preset.draft_steps,
+            vram_safety_cap=vram_cap,
         )
         spatial_hint = (
             compute_spatial_hint(req.bbox, req.doc_w, req.doc_h) if req.bbox else ""
@@ -332,13 +340,14 @@ class BackendService:
             explicit_override=req.preserve_rgba,
             local_crop_path=req.local_crop_path,
         )
+        effective_max_dim = profile.vram_safety_max_dim if vram_cap else profile.max_render_dim
         return PlanResponse(
             plan=res_plan.model_dump(),
             spatial_hint=spatial_hint,
             has_transparency=detected,
             preserve_rgba=preserve,
             profile_name=profile.name,
-            max_render_dim=profile.max_render_dim,
+            max_render_dim=effective_max_dim,
         )
 
     def run_draft(self, req: DraftRequest) -> DraftResponse:
@@ -371,6 +380,7 @@ class BackendService:
                 base_padding_ratio=req.base_padding_ratio,
                 final_steps=req.final_steps or preset.steps,
                 draft_steps=req.draft_steps or preset.draft_steps,
+                vram_safety_cap=self._effective_vram_safety_cap(req.vram_safety_cap),
             )
 
             spatial_hint = (
@@ -562,6 +572,18 @@ class BackendService:
             _, profile = self._get_hardware_and_profile(req.hardware_profile)
             preset = self._get_model_preset(session_data.get("model_preset_id"))
             res_plan = ResolutionPlan.model_validate(session_data["plan"])
+            if req.vram_safety_cap is not None and bool(req.vram_safety_cap) != res_plan.vram_safety_cap_applied:
+                res_plan = plan_resolution(
+                    mask_w=res_plan.crop_w,
+                    mask_h=res_plan.crop_h,
+                    doc_w=int(session_data.get("doc_w", res_plan.crop_w)),
+                    doc_h=int(session_data.get("doc_h", res_plan.crop_h)),
+                    profile=profile,
+                    base_padding_ratio=0.0,
+                    final_steps=req.final_steps or res_plan.final_steps,
+                    draft_steps=res_plan.draft_steps,
+                    vram_safety_cap=bool(req.vram_safety_cap),
+                )
 
             mode = str(session_data.get("mode", "generative_fill"))
             spatial_hint = str(session_data.get("spatial_hint", ""))

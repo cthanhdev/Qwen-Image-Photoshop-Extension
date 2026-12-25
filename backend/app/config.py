@@ -45,6 +45,7 @@ class AppSettings(BaseModel):
     default_model_preset: str = "qwen-image-2.1-turbo-q4km"
     default_upscaler_preset: str = "4x-nmkd-siax-200k"
     sd_server_idle_unload_sec: int = 60
+    enable_vram_safety_cap: bool = False
 
 
 def get_settings(env_file: Path | None = None) -> AppSettings:
@@ -70,6 +71,10 @@ def get_settings(env_file: Path | None = None) -> AppSettings:
         except ValueError as exc:
             raise ValueError(f"Invalid integer for environment variable {key}: {raw!r}") from exc
 
+    def read_bool(key: str, default: bool) -> bool:
+        raw = read_str(key, "true" if default else "false").strip().lower()
+        return raw in ("1", "true", "yes", "on")
+
     return AppSettings(
         project_root=project_root,
         backend_host=read_str("BACKEND_HOST", "127.0.0.1").strip(),
@@ -86,4 +91,5 @@ def get_settings(env_file: Path | None = None) -> AppSettings:
         default_model_preset=read_str("DEFAULT_MODEL_PRESET", "qwen-image-2.1-turbo-q4km").strip(),
         default_upscaler_preset=read_str("DEFAULT_UPSCALER_PRESET", "4x-nmkd-siax-200k").strip(),
         sd_server_idle_unload_sec=read_int("SD_SERVER_IDLE_UNLOAD_SEC", 60),
+        enable_vram_safety_cap=read_bool("ENABLE_VRAM_SAFETY_CAP", False),
     )

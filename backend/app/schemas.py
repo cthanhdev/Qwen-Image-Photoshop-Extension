@@ -94,10 +94,11 @@ class StatusResponse(BaseModel):
 
 
 class PresetsResponse(BaseModel):
-    """Response for `GET /presets` listing model and upscaler presets."""
+    """Response for `GET /presets` listing model, upscaler presets, and native render tiers."""
 
     models: list[dict[str, Any]]
     upscalers: list[dict[str, Any]]
+    render_tiers: list[dict[str, Any]] = Field(default_factory=list)
     default_model_preset: str
     default_upscaler_preset: str
 
@@ -121,6 +122,7 @@ class PlanRequest(BaseModel):
         validation_alias=AliasChoices("base_padding_ratio", "padding_ratio"),
     )
     hardware_profile: str | None = None
+    vram_safety_cap: bool | None = None
     model_preset_id: str | None = Field(
         default=None,
         validation_alias=AliasChoices("model_preset_id", "model_preset"),
@@ -169,6 +171,7 @@ class DraftRequest(BaseModel):
         validation_alias=AliasChoices("base_padding_ratio", "padding_ratio"),
     )
     hardware_profile: str | None = None
+    vram_safety_cap: bool | None = None
     model_preset_id: str | None = Field(
         default=None,
         validation_alias=AliasChoices("model_preset_id", "model_preset"),
@@ -237,6 +240,7 @@ class FinalRequest(BaseModel):
         default=None,
         validation_alias=AliasChoices("upscaler_preset_id", "upscaler_preset"),
     )
+    vram_safety_cap: bool | None = None
     final_steps: int | None = Field(default=None, ge=1, le=100)
     prompt_override: str | None = None
     preserve_rgba_override: bool | None = None

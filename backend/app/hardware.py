@@ -22,12 +22,18 @@ class HardwareInfo(BaseModel):
 
 
 class HardwareProfile(BaseModel):
-    """Execution profile tuning engine mode, resolution caps, and memory flags."""
+    """Execution profile tuning engine mode and memory flags.
+
+    Resolution selection is mask-driven up to the model's native 2K baseline
+    (`max_render_dim=2048`) by default. `vram_safety_max_dim` is used only when
+    the user opts into VRAM Safety Cap or to emit non-blocking warnings.
+    """
 
     name: Literal["ultra_low", "mid", "high"]
     engine_mode: Literal["sd_cli", "sd_server"]
-    max_render_dim: int
-    draft_dim: int
+    max_render_dim: int = 2048
+    vram_safety_max_dim: int = 2048
+    draft_dim: int = 512
     sd_flags: list[str]
     vae_on_cpu: bool
     clip_on_cpu: bool
@@ -174,7 +180,8 @@ def _build_profile(tier: Literal["ultra_low", "mid", "high"]) -> HardwareProfile
         return HardwareProfile(
             name="ultra_low",
             engine_mode="sd_cli",
-            max_render_dim=1024,
+            max_render_dim=2048,
+            vram_safety_max_dim=1024,
             draft_dim=512,
             sd_flags=["--diffusion-fa", "--offload-to-cpu", "--clip-on-cpu", "--vae-tiling"],
             vae_on_cpu=False,
@@ -188,7 +195,8 @@ def _build_profile(tier: Literal["ultra_low", "mid", "high"]) -> HardwareProfile
         return HardwareProfile(
             name="mid",
             engine_mode="sd_cli",
-            max_render_dim=1536,
+            max_render_dim=2048,
+            vram_safety_max_dim=1536,
             draft_dim=512,
             sd_flags=["--diffusion-fa", "--offload-to-cpu", "--vae-tiling"],
             vae_on_cpu=False,
@@ -202,6 +210,7 @@ def _build_profile(tier: Literal["ultra_low", "mid", "high"]) -> HardwareProfile
         name="high",
         engine_mode="sd_server",
         max_render_dim=2048,
+        vram_safety_max_dim=2048,
         draft_dim=512,
         sd_flags=["--diffusion-fa"],
         vae_on_cpu=False,
