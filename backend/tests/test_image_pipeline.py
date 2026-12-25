@@ -14,6 +14,7 @@ import numpy as np
 from PIL import Image
 
 from backend.app.image_pipeline import (
+    _exterior_ring_mask,
     alpha_safe_upscale,
     calibrate_delta_lab,
     composite_zero_bleed,
@@ -25,6 +26,7 @@ from backend.app.image_pipeline import (
     match_luminance_grain,
     normalize_bbox,
     prepare_global_overview,
+    prepare_inpaint_mask_and_init,
     wrap_prompt_with_context,
 )
 
@@ -297,3 +299,102 @@ def test_global_overview_has_no_red_annotation_box() -> None:
     mean_rgb = overview[:, :, :3].mean(axis=(0, 1))
     assert mean_rgb[0] < mean_rgb[1] < mean_rgb[2]
     assert np.all(overview[:, :, 0] < 100)
+
+
+def _make_star_mask(h: int, w: int) -> np.ndarray:
+    mask = np.zeros((h, w), dtype=np.uint8)
+    cx, cy = w // 2, h // 2
+    pts = []
+    for i in range(10):
+        angle = np.pi / 2.0 + i * (np.pi / 5.0)
+        radius = min(w, h) * (0.42 if i % 2 == 0 else 0.18)
+        pts.append([int(round(cx + np.cos(angle) * radius)), int(round(cy - np.sin(angle) * radius))])
+    cv2.fillPoly(mask, [np.array(pts, dtype=np.int32)], 255)
+    return mask
+
+
+def _make_donut_mask(h: int, w: int) -> np.ndarray:
+    mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.circle(mask, (w // 2, h // 2), min(w, h) // 2 - 16, 255, thickness=-1)
+    cv2.circle(mask, (w // 2, h // 2), min(w, h) // 5, 0, thickness=-1)
+    return mask
+
+
+def _make_two_islands_mask(h: int, w: int) -> np.ndarray:
+    mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.ellipse(mask, (w // 4, h // 3), (38, 28), 25, 0, 360, 255, thickness=-1)
+    cv2.rectangle(mask, (w // 2 + 24, h // 2), (w - 24, h - 28), 255, thickness=-1)
+    return mask
+
+
+def _make_feathered_ribbon_mask(h: int, w: int) -> np.ndarray:
+    raw = np.zeros((h, w), dtype=np.uint8)
+    pts = np.array([[20, h - 40], [w // 3, 40], [2 * w // 3, h - 50], [w - 24, 55]], dtype=np.int32)
+    cv2.polylines(raw, [pts], isClosed=False, color=255, thickness=28)
+    blurred = cv2.GaussianBlur(raw, (11, 11), sigmaX=3.0)
+    # Clip outer fringe so test verifies soft interior transition with strict zero exterior.
+    return np.where(raw > 0, blurred, 0).astype(np.uint8)
+
+
+def test_arbitrary_weird_mask_shapes_zero_bleed_and_holes() -> None:
+    """Concave star, donut hole, disjoint islands, and feathered curve all preserve 0px bleed."""
+    h, w = 224, 224
+    orig = np.full((h, w, 4), [95, 110, 125, 255], dtype=np.uint8)
+    gen = np.full((h, w, 4), [220, 80, 60, 255], dtype=np.uint8)
+
+    shapes = {
+        "star": _make_star_mask(h, w),
+        "donut": _make_donut_mask(h, w),
+        "islands": _make_two_islands_mask(h, w),
+        "ribbon": _make_feathered_ribbon_mask(h, w),
+    }
+
+    for name, mask in shapes.items():
+        out = composite_zero_bleed(orig, gen, mask, crop_w=w, crop_h=h, feather_px=4, edge_blend=True)
+        assert out.shape == (h, w, 4), f"{name}: wrong shape"
+        assert int(out[:, :, 3][mask == 0].max()) == 0, f"{name}: exterior bleed detected"
+        assert int(out[:, :, 3][mask > 180].max()) > 120, f"{name}: interior wiped out"
+
+        if name == "donut":
+            # Center hole MUST stay strictly transparent AND contribute to exterior-ring sampling.
+            assert int(out[h // 2, w // 2, 3]) == 0
+            ring = _exterior_ring_mask(mask, orig[:, :, 3], gen[:, :, 3], ring_px=12)
+            assert np.any(ring[h // 2 - 45 : h // 2 + 45, w // 2 - 45 : w // 2 + 45])
+
+        if name == "islands":
+            # Gap between the two islands remains strictly zero alpha.
+            assert int(out[h // 2 - 5, w // 2, 3]) == 0
+            assert int(out[h // 3, w // 4, 3]) > 200
+            assert int(out[h // 2 + 30, w // 2 + 50, 3]) > 200
+
+
+def test_prepare_inpaint_mask_and_init_preserves_shape_and_format(tmp_path: Path) -> None:
+    """Verify init image is 32-bit RGBA and mask is 8-bit grayscale preserving holes."""
+    crop = np.full((240, 240, 4), [100, 120, 140, 255], dtype=np.uint8)
+    mask = _make_donut_mask(240, 240)
+    crop_path = tmp_path / "crop.png"
+    mask_path = tmp_path / "mask.png"
+    Image.fromarray(crop, mode="RGBA").save(crop_path)
+    Image.fromarray(mask, mode="L").save(mask_path)
+
+    init_out, mask_out = prepare_inpaint_mask_and_init(
+        crop_path, mask_path, 512, 512, tmp_path / "cond", prefix="donut"
+    )
+    with Image.open(init_out) as init_img, Image.open(mask_out) as mask_img:
+        assert init_img.mode == "RGBA"
+        assert init_img.size == (512, 512)
+        assert mask_img.mode == "L"
+        assert mask_img.size == (512, 512)
+        m = np.array(mask_img)
+        assert int(m[256, 256]) == 0
+        assert int(m[256, 120]) == 255
+
+
+def test_wrap_prompt_includes_mask_guidance_when_enabled() -> None:
+    wrapped = wrap_prompt_with_context(
+        "glowing coral",
+        spatial_hint="center",
+        has_mask_ref=True,
+        mode="generative_fill",
+    )
+    assert "WHITE" in wrapped and "BLACK" in wrapped

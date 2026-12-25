@@ -47,7 +47,12 @@ class _DeterministicMockRunner:
                 "steps": req.steps,
                 "is_draft": req.is_draft,
                 "preserve_rgba": req.preserve_rgba,
+                "prompt": req.prompt,
+                "ref_images": [str(p) for p in req.ref_images],
                 "ref_count": len(req.ref_images),
+                "init_image": str(req.init_image) if req.init_image else None,
+                "mask_image": str(req.mask_image) if req.mask_image else None,
+                "strength": req.strength,
                 "profile": profile.name,
             }
         )
@@ -325,3 +330,80 @@ def test_preset_and_download_manifest_filename_parity() -> None:
 
     for upscaler in registry.list_upscalers():
         assert upscaler.filename in manifest_files, f"Missing {upscaler.filename}"
+
+
+def test_arbitrary_donut_mask_conditioned_in_draft_and_final_sd_calls(tmp_path: Path) -> None:
+    """Ensure arbitrary donut mask with center hole is sent to SDRunner and strictly clipped."""
+    import cv2
+
+    settings = _make_settings(tmp_path)
+    runner = _DeterministicMockRunner()
+    app = create_app(settings=settings, runner=runner, start_ipc=False)
+
+    w, h = 256, 256
+    crop = np.full((h, w, 4), [110, 120, 130, 255], dtype=np.uint8)
+    mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.circle(mask, (w // 2, h // 2), 100, 255, thickness=-1)
+    cv2.circle(mask, (w // 2, h // 2), 42, 0, thickness=-1)
+    overview = np.full((300, 300, 4), [100, 110, 120, 255], dtype=np.uint8)
+
+    crop_path = tmp_path / "donut_crop.png"
+    mask_path = tmp_path / "donut_mask.png"
+    overview_path = tmp_path / "donut_overview.png"
+    Image.fromarray(crop, mode="RGBA").save(crop_path)
+    Image.fromarray(mask, mode="L").save(mask_path)
+    Image.fromarray(overview, mode="RGBA").save(overview_path)
+
+    with TestClient(app) as client:
+        draft_res = client.post(
+            "/jobs/draft",
+            json={
+                "mode": "generative_fill",
+                "prompt": "emerald wreath",
+                "doc_w": 1200,
+                "doc_h": 1200,
+                "bbox": [100, 100, 356, 356],
+                "local_crop_path": str(crop_path),
+                "local_mask_path": str(mask_path),
+                "global_overview_path": str(overview_path),
+                "num_candidates": 1,
+                "seed": 11,
+            },
+        )
+        assert draft_res.status_code == 200
+        draft_call = runner.calls[0]
+        assert draft_call["init_image"] is not None
+        assert draft_call["mask_image"] is not None
+        assert draft_call["strength"] == 1.0
+        assert draft_call["mask_image"] in draft_call["ref_images"]
+        assert "WHITE" in draft_call["prompt"] and "BLACK" in draft_call["prompt"]
+
+        with Image.open(draft_call["mask_image"]) as m_img:
+            assert m_img.mode == "L"
+            assert m_img.size == (draft_call["width"], draft_call["height"])
+            m_arr = np.array(m_img)
+            assert int(m_arr[m_arr.shape[0] // 2, m_arr.shape[1] // 2]) == 0
+            assert int(m_arr[m_arr.shape[0] // 2, m_arr.shape[1] // 4]) == 255
+
+        final_res = client.post(
+            "/jobs/final",
+            json={
+                "session_id": draft_res.json()["session_id"],
+                "seed": 11,
+                "edge_blend": "delta_lab",
+                "feather_px": 4,
+            },
+        )
+        assert final_res.status_code == 200
+        final_call = runner.calls[1]
+        assert final_call["init_image"] is not None
+        assert final_call["mask_image"] is not None
+        assert final_call["strength"] == 1.0
+        assert final_call["mask_image"] in final_call["ref_images"]
+
+        out_rgba = np.array(Image.open(final_res.json()["output_path"]))
+        assert out_rgba.shape == (h, w, 4)
+        # Exterior and interior center hole MUST both be strictly alpha=0.
+        assert int(out_rgba[:, :, 3][mask == 0].max()) == 0
+        assert int(out_rgba[h // 2, w // 2, 3]) == 0
+        assert int(out_rgba[h // 2, w // 2 - 70, 3]) > 200
