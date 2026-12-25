@@ -98,3 +98,11 @@
   4. Gate `--vae-tiling` (with `--vae-tile-size 512`) strictly to renders where `max(width, height) > 640` to eliminate horizontal tile seams at draft size.
   5. Treat empty prompt (or pure remove keywords) in masked editing modes as automatic object removal; add Quick Prompts and a calm matte charcoal CEP layout with Click-to-Zoom Lightbox modal for draft candidates and input previews.
 - **Rationale**: Empirically verified via real local `Qwen-Image-2.1-Turbo` inference across 4 scenarios (3-draft auto-remove, generative fill object addition, irregular polygon mask remove, and 32-bit RGBA asset), achieving `0 px` exterior bleed, elimination of self-attention object copying/overview leakage, and zero visible VAE seams.
+
+## DEC-018: Dedicated Mask-Free `create_asset` Mode (Text & Text+Image Transparent RGBA)
+- **Status**: Accepted
+- **Decision**:
+  1. Add a dedicated `create_asset` mode to the backend (`schemas.py`, `image_pipeline.py`, `main.py`) that strictly bypasses mask/crop/overview conditioning (`init_image=None`, `mask_image=None`, `composite_applied=False`), accepts either Text-only or Text + 1..10 explicit reference images (`-r`), defaults `preserve_rgba=True`, and supports selectable native output buckets (`0.5K`/`1K`/`1.5K`/`2K` × `1:1`/`3:4`/`4:3`/`16:9`/`9:16`).
+  2. Add a clean 2-tab switcher (**`Edit / Fill`** | **`Create Asset`**) in the CEP panel with 6 asset presets (`3D Icon`, `Flat Icon`, `Sticker`, `Cosplay Prop`, `VFX Overlay`, `Extract Subject`), explicit inline Input Images tray (`+ File`, `+ Layer`, `Clear`), checkerboard previews in the 3-draft grid and Lightbox modal (`object-fit: contain` when RGBA), and kept the 2-stage 3-Draft -> Final HQ workflow.
+  3. Add `QwenHost.importTransparentAsset(...)` in ExtendScript to insert mask-free 32-bit RGBA assets centered onto the active Photoshop document (inside a maskless `[Qwen Asset]` variation group) or open them directly as a new document when no document is open.
+- **Rationale**: Enables seamless icon, sticker, prop, VFX overlay, and subject-extraction workflows using Qwen-Image-2.1's native RGBA transparency without manual masking or separate background-removal models. Verified live on both Text-only (`74.6%` transparent) and Text+Image sticker extraction (`90.9%` transparent).
