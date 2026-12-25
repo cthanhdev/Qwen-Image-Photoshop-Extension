@@ -21,6 +21,7 @@
 - [x] Integrated cross-layer contract alignment, canonical asset filename parity, `.gitignore` runtime ignores, and cross-layer integration tests.
 - [x] Upgraded resolution planner to mask-driven 4-tier native Qwen-Image 2.1 tiers (`0.5K` / `1K` / `1.5K` / `2K Max`, decoupled from VRAM caps by default) with opt-in `VRAM Safety Cap` and non-blocking CEP panel warnings (`DEC-014`).
 - [x] Added dual mask conditioning (`-i`, `--mask`, visual `-r` mask reference, and white/black prompt guidance) across both Draft and Final passes so arbitrary mask shapes (stars, donut holes, disjoint islands, feathered curves) are guided during inference and clipped zero-bleed (`DEC-015`).
+- [x] Redesigned CEP panel into rounded dark cosplay/photo/anime studio UI (Nano Banana concept), added Cosplay/Photo/Anime style chips, demoted optional Extra References to a collapsed accordion, and enabled 1-click auto-capture of Selection or Layer Mask + full-canvas overview (`DEC-016`).
 
 ## Next Steps
 

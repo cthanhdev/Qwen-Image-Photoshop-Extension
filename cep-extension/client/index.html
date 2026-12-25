@@ -3,77 +3,78 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Qwen Image AI</title>
+  <title>Qwen Studio</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <div id="appRoot" class="panel-root">
-    <!-- Status & Hardware Header -->
-    <header class="status-bar">
-      <div class="status-left">
+    <!-- Compact Header Bar -->
+    <header class="studio-header">
+      <div class="header-left">
         <span id="statusDot" class="status-dot status-offline" title="Backend Status"></span>
+        <span class="brand-title">Qwen Studio</span>
         <span id="statusText" class="status-text">Initializing...</span>
       </div>
-      <div class="status-badges">
-        <span id="transportBadge" class="badge badge-muted">HTTP</span>
-        <span id="gpuProfileBadge" class="badge badge-info">Auto</span>
-        <span id="maxResBadge" class="badge badge-muted">Cap: --</span>
+      <div class="header-pills">
+        <span id="transportBadge" class="pill pill-muted">HTTP</span>
+        <span id="gpuProfileBadge" class="pill pill-muted">Auto</span>
+        <span id="maxResBadge" class="pill pill-muted">Model: 2K</span>
       </div>
     </header>
 
-    <!-- Mode & RGBA Row -->
-    <section class="panel-section compact-row">
-      <div class="mode-group">
-        <span id="modeBadge" class="badge badge-accent">Generative Fill</span>
-        <select id="modeSelect" class="ps-select" title="Override AI Mode">
-          <option value="auto">Auto Detect</option>
-          <option value="generative_fill">Generative Fill</option>
-          <option value="generative_expand">Expand (Outpaint)</option>
-          <option value="global_edit">Global Edit</option>
-          <option value="multi_reference">Multi-Ref Edit</option>
-          <option value="text_to_image">Text-to-Image</option>
-        </select>
+    <!-- Auto-Context Detection Card (No Manual Add Required) -->
+    <section class="studio-card">
+      <div class="card-row space-between">
+        <div class="pill-group">
+          <span id="autoContextBadge" class="pill pill-auto">Auto: Mask + Full Canvas</span>
+          <span id="modeBadge" class="pill pill-accent">Generative Fill</span>
+        </div>
+        <button id="refreshCtxBtn" type="button" class="icon-btn" title="Refresh Mask &amp; Canvas Context">&#8635;</button>
       </div>
-      <label id="rgbaToggleLabel" class="toggle-inline" title="Preserve 32-bit RGBA transparent background">
-        <input type="checkbox" id="rgbaToggle" />
-        <span>Transparent BG (RGBA)</span>
-      </label>
-    </section>
-
-    <!-- Resolution Plan Summary -->
-    <section class="panel-section">
-      <div class="plan-row">
-        <span id="resolutionPlanBadge" class="plan-badge">Ready - refresh document context</span>
-        <button id="refreshCtxBtn" type="button" class="ps-btn-icon" title="Refresh Document Context">&#8635;</button>
+      <div class="card-row space-between sub-row">
+        <span id="resolutionPlanBadge" class="plan-text">Ready &mdash; auto-reads mask on generate</span>
+        <div class="inline-right">
+          <select id="modeSelect" class="ps-select select-compact" title="Override AI Mode">
+            <option value="auto">Auto</option>
+            <option value="generative_fill">Fill</option>
+            <option value="generative_expand">Expand</option>
+            <option value="global_edit">Global</option>
+            <option value="multi_reference">Multi-Ref</option>
+            <option value="text_to_image">Txt2Img</option>
+          </select>
+          <label id="rgbaToggleLabel" class="toggle-pill" title="Preserve 32-bit RGBA transparent background">
+            <input type="checkbox" id="rgbaToggle" />
+            <span>RGBA</span>
+          </label>
+        </div>
       </div>
       <div id="vramWarningBanner" class="vram-warning hidden"></div>
     </section>
 
-    <!-- Multilingual Prompt Input -->
-    <section class="panel-section">
-      <label for="promptInput" class="section-label">Prompt (EN / VI)</label>
-      <textarea id="promptInput" class="ps-textarea" rows="3" placeholder="Describe what to generate or edit..."></textarea>
+    <!-- Cosplay & Photo Style Presets -->
+    <section class="studio-section">
+      <div class="section-label">Cosplay &amp; Photo Style</div>
+      <div id="styleChipsRow" class="style-chips">
+        <button id="styleChipMatch" type="button" class="style-chip active" data-style="match">Match Original</button>
+        <button id="styleChipCosplay" type="button" class="style-chip" data-style="cosplay_photo">Cosplay Photo</button>
+        <button id="styleChipAnime" type="button" class="style-chip" data-style="anime">Anime / 2.5D</button>
+        <button id="styleChipCinematic" type="button" class="style-chip" data-style="cinematic">Cinematic</button>
+        <button id="styleChipVfx" type="button" class="style-chip" data-style="magic_vfx">Magic VFX</button>
+      </div>
     </section>
 
-    <!-- Reference Images / Layers Tray -->
-    <section class="panel-section">
-      <div class="section-header-row">
-        <span class="section-label">References (<span id="refCountLabel">0</span>/<span id="refMaxLabel">10</span>)</span>
-        <div class="btn-group-inline">
-          <button id="addLayerRefBtn" type="button" class="ps-btn ps-btn-sm">+ Layer</button>
-          <button id="addFileRefBtn" type="button" class="ps-btn ps-btn-sm">+ File</button>
-          <button id="clearRefsBtn" type="button" class="ps-btn ps-btn-sm ps-btn-ghost">Clear</button>
-        </div>
-      </div>
-      <div id="refTray" class="ref-tray">
-        <span class="ref-empty">No references added</span>
-      </div>
+    <!-- Prompt Input Card -->
+    <section class="studio-card prompt-card">
+      <textarea id="promptInput" class="ps-textarea" rows="3" placeholder="Describe what to generate or edit (EN / VI)..."></textarea>
     </section>
 
     <!-- Primary Action + Staged Progress -->
-    <section class="panel-section">
-      <button id="primaryActionBtn" type="button" class="ps-btn ps-btn-primary ps-btn-block">Generate 3 Drafts</button>
+    <section class="studio-section">
+      <button id="primaryActionBtn" type="button" class="btn-primary-gradient">Generative Fill</button>
       <div id="progressWrap" class="progress-wrap hidden">
+        <div class="progress-track">
+          <div id="progressBarFill" class="progress-fill" style="width: 0%;"></div>
+        </div>
         <div class="progress-stages">
           <span id="stageExport" class="stage-pill">Export</span>
           <span id="stageEncode" class="stage-pill">Encode</span>
@@ -82,67 +83,76 @@
           <span id="stageBlend" class="stage-pill">Blend</span>
           <span id="stageImport" class="stage-pill">Import</span>
         </div>
-        <div class="progress-track">
-          <div id="progressBarFill" class="progress-fill" style="width: 0%;"></div>
-        </div>
         <div id="progressMessage" class="progress-msg">Waiting...</div>
       </div>
       <div id="errorBanner" class="error-banner hidden"></div>
     </section>
 
     <!-- 3-Candidate Draft Preview Grid -->
-    <section id="draftSection" class="panel-section hidden">
-      <div class="section-header-row">
-        <span class="section-label">Draft Candidates (Pick Best Seed)</span>
-        <span id="draftSessionBadge" class="badge badge-muted">--</span>
+    <section id="draftSection" class="studio-section hidden">
+      <div class="card-row space-between section-head">
+        <span class="section-label">Draft Candidates</span>
+        <span id="draftSessionBadge" class="pill pill-session">--</span>
       </div>
       <div id="draftGrid" class="draft-grid">
         <div id="draftCard0" class="draft-card" data-index="0">
           <div class="draft-thumb-wrap">
             <img id="draftImg0" class="draft-thumb" alt="Draft 1" src="" />
-          </div>
-          <div class="draft-meta">
-            <span id="draftSeed0" class="seed-badge">Seed --</span>
+            <span class="draft-check">&#10003;</span>
+            <span id="draftSeed0" class="seed-pill">Seed --</span>
           </div>
         </div>
         <div id="draftCard1" class="draft-card" data-index="1">
           <div class="draft-thumb-wrap">
             <img id="draftImg1" class="draft-thumb" alt="Draft 2" src="" />
-          </div>
-          <div class="draft-meta">
-            <span id="draftSeed1" class="seed-badge">Seed --</span>
+            <span class="draft-check">&#10003;</span>
+            <span id="draftSeed1" class="seed-pill">Seed --</span>
           </div>
         </div>
         <div id="draftCard2" class="draft-card" data-index="2">
           <div class="draft-thumb-wrap">
             <img id="draftImg2" class="draft-thumb" alt="Draft 3" src="" />
-          </div>
-          <div class="draft-meta">
-            <span id="draftSeed2" class="seed-badge">Seed --</span>
+            <span class="draft-check">&#10003;</span>
+            <span id="draftSeed2" class="seed-pill">Seed --</span>
           </div>
         </div>
       </div>
-      <button id="renderFinalBtn" type="button" class="ps-btn ps-btn-accent ps-btn-block" disabled="disabled">Render Final HQ</button>
-    </section>
-
-    <!-- Final Variations Switcher Bar -->
-    <section id="variationsSection" class="panel-section hidden">
-      <div class="variations-bar">
-        <button id="varPrevBtn" type="button" class="ps-btn ps-btn-sm">&lt;</button>
-        <span id="varCounterLabel" class="var-counter">1 / 1</span>
-        <button id="varNextBtn" type="button" class="ps-btn ps-btn-sm">&gt;</button>
-        <button id="renderAnotherSeedBtn" type="button" class="ps-btn ps-btn-sm ps-btn-flex">Render Another Seed</button>
+      <div class="draft-actions-row">
+        <button id="renderFinalBtn" type="button" class="btn-secondary-accent" disabled="disabled">Apply Final HQ</button>
+        <div id="variationsSection" class="variations-inline hidden">
+          <button id="varPrevBtn" type="button" class="btn-chip-sm">&lt;</button>
+          <span id="varCounterLabel" class="var-counter">1 / 1</span>
+          <button id="varNextBtn" type="button" class="btn-chip-sm">&gt;</button>
+          <button id="renderAnotherSeedBtn" type="button" class="btn-chip-sm">Another Seed</button>
+        </div>
       </div>
       <div id="activeGroupLabel" class="group-hint"></div>
     </section>
 
-    <!-- Collapsible Advanced Drawer (Closed by Default) -->
-    <section class="panel-section drawer-section">
-      <button id="advancedToggleBtn" type="button" class="drawer-header" aria-expanded="false">
-        <span>Advanced Settings</span>
-        <span id="advancedChevron" class="chevron">&#9656;</span>
+    <!-- Collapsed Optional Extra References Accordion -->
+    <section class="accordion-card">
+      <button id="refsToggleBtn" type="button" class="accordion-header" aria-expanded="false">
+        <span><span id="refsChevron" class="chevron">&#9656;</span> Extra References (Optional &middot; <span id="refCountLabel">0</span>/<span id="refMaxLabel">10</span>)</span>
       </button>
-      <div id="advancedDrawer" class="drawer-body hidden">
+      <div id="refsDrawer" class="accordion-body hidden">
+        <div class="helper-note">Mask &amp; full canvas are auto-captured on Generative Fill. Add extra refs only for Multi-Ref transfer.</div>
+        <div class="btn-group-inline refs-toolbar">
+          <button id="addLayerRefBtn" type="button" class="btn-chip-sm">+ Layer</button>
+          <button id="addFileRefBtn" type="button" class="btn-chip-sm">+ File</button>
+          <button id="clearRefsBtn" type="button" class="btn-chip-sm btn-ghost">Clear</button>
+        </div>
+        <div id="refTray" class="ref-tray">
+          <span class="ref-empty">No extra references added</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Collapsed Advanced Settings Accordion -->
+    <section class="accordion-card">
+      <button id="advancedToggleBtn" type="button" class="accordion-header" aria-expanded="false">
+        <span><span id="advancedChevron" class="chevron">&#9656;</span> Advanced Settings</span>
+      </button>
+      <div id="advancedDrawer" class="accordion-body hidden">
         <div class="form-row">
           <label for="modelPresetSelect" class="form-label">Model Preset</label>
           <select id="modelPresetSelect" class="ps-select"></select>
@@ -232,8 +242,8 @@
         </div>
 
         <div class="form-row-grid drawer-actions">
-          <button id="freeVramBtn" type="button" class="ps-btn ps-btn-sm">Free VRAM Now</button>
-          <button id="stopBackendBtn" type="button" class="ps-btn ps-btn-sm ps-btn-danger">Stop Backend</button>
+          <button id="freeVramBtn" type="button" class="btn-chip-sm">Free VRAM Now</button>
+          <button id="stopBackendBtn" type="button" class="btn-chip-sm btn-danger">Stop Backend</button>
         </div>
       </div>
     </section>

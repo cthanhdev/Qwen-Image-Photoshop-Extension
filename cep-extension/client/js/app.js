@@ -6,10 +6,24 @@
     var STAGES = ["Export", "Encode", "Diffusion", "Decode", "Blend", "Import"];
     var MODE_LABELS = {
         generative_fill: "Generative Fill",
-        generative_expand: "Expand",
+        generative_expand: "Generative Expand",
         global_edit: "Global Edit",
-        multi_reference: "Multi-Ref",
-        text_to_image: "Text-to-Image"
+        multi_reference: "Multi-Ref Fill",
+        text_to_image: "Generate Image"
+    };
+    var STYLE_PROMPTS = {
+        match: "",
+        cosplay_photo: "photorealistic cosplay photography, crisp DSLR studio lighting, natural skin texture, authentic fabric detail, seamless camera depth of field",
+        anime: "polished anime 2.5D illustration, clean expressive linework, luminous cel-shaded highlights, vibrant harmonious colors",
+        cinematic: "cinematic moody film grading, dramatic rim lighting, atmospheric depth, subtle bokeh, editorial portrait composition",
+        magic_vfx: "ethereal glowing magic VFX particles, soft volumetric light aura, delicate energy wisps blending naturally with the subject"
+    };
+    var STYLE_CHIP_IDS = {
+        match: "styleChipMatch",
+        cosplay_photo: "styleChipCosplay",
+        anime: "styleChipAnime",
+        cinematic: "styleChipCinematic",
+        magic_vfx: "styleChipVfx"
     };
 
     var state = {
@@ -24,6 +38,7 @@
         docContext: null,
         lastExport: null,
         rgbaUserOverride: null,
+        selectedStyle: "match",
         refs: [],
         draftCandidates: [],
         selectedDraftIndex: -1,
@@ -115,12 +130,12 @@
             return;
         }
         badge.textContent = mode;
-        removeClass(badge, "badge-muted");
-        removeClass(badge, "badge-warn");
+        removeClass(badge, "pill-muted");
+        removeClass(badge, "pill-warn");
         if (mode === "File-IPC") {
-            addClass(badge, "badge-warn");
+            addClass(badge, "pill-warn");
         } else {
-            addClass(badge, "badge-muted");
+            addClass(badge, "pill-muted");
         }
     }
 
@@ -165,13 +180,11 @@
         var renderFinalBtn = el("renderFinalBtn");
         if (isRunning) {
             primaryBtn.textContent = "Cancel";
-            removeClass(primaryBtn, "ps-btn-primary");
-            addClass(primaryBtn, "ps-btn-danger");
+            addClass(primaryBtn, "btn-cancel-mode");
             renderFinalBtn.disabled = true;
         } else {
-            primaryBtn.textContent = "Generate 3 Drafts";
-            removeClass(primaryBtn, "ps-btn-danger");
-            addClass(primaryBtn, "ps-btn-primary");
+            removeClass(primaryBtn, "btn-cancel-mode");
+            primaryBtn.textContent = MODE_LABELS[getActiveMode()] || "Generative Fill";
             renderFinalBtn.disabled = (state.selectedDraftIndex < 0 || !state.activeSessionId);
         }
     }
@@ -226,10 +239,59 @@
         return "generative_fill";
     }
 
+    function selectStyleChip(styleKey) {
+        if (!STYLE_CHIP_IDS[styleKey]) {
+            styleKey = "match";
+        }
+        state.selectedStyle = styleKey;
+        var key;
+        for (key in STYLE_CHIP_IDS) {
+            if (STYLE_CHIP_IDS.hasOwnProperty(key)) {
+                var chip = el(STYLE_CHIP_IDS[key]);
+                if (chip) {
+                    if (key === styleKey) {
+                        addClass(chip, "active");
+                    } else {
+                        removeClass(chip, "active");
+                    }
+                }
+            }
+        }
+    }
+
+    function applyStyleToPrompt(userPrompt) {
+        var suffix = STYLE_PROMPTS[state.selectedStyle] || "";
+        if (!suffix) {
+            return userPrompt;
+        }
+        return userPrompt + ", " + suffix;
+    }
+
     function syncModeAndRgbaUi() {
         var mode = getActiveMode();
         var label = MODE_LABELS[mode] || mode;
         setText("modeBadge", label);
+
+        if (!state.running) {
+            setText("primaryActionBtn", label);
+        }
+
+        var autoBadge = el("autoContextBadge");
+        if (autoBadge) {
+            if (state.docContext && state.docContext.hasDocument) {
+                if (state.docContext.maskSource === "selection") {
+                    autoBadge.textContent = "Auto: Selection + Full Canvas";
+                } else if (state.docContext.maskSource === "layer_mask") {
+                    autoBadge.textContent = "Auto: Layer Mask + Full Canvas";
+                } else if (state.docContext.hasEmptyCanvas) {
+                    autoBadge.textContent = "Auto: Empty Canvas";
+                } else {
+                    autoBadge.textContent = "Auto: Full Canvas";
+                }
+            } else {
+                autoBadge.textContent = "Auto: Mask + Full Canvas";
+            }
+        }
 
         var rgbaCheck = el("rgbaToggle");
         var rgbaWrap = el("rgbaToggleLabel");
@@ -438,7 +500,7 @@
         if (state.refs.length === 0) {
             var empty = document.createElement("span");
             empty.className = "ref-empty";
-            empty.textContent = "No references added";
+            empty.textContent = "No extra references added";
             tray.appendChild(empty);
             return;
         }
@@ -647,88 +709,93 @@
 
         showError("");
         setRunning(true);
-        setProgressStage("Export", 10, "Exporting dual-view RGBA assets...");
+        setProgressStage("Export", 10, "Auto-capturing mask & full canvas...");
 
         var adv = collectAdvancedOptions();
-        var mode = getActiveMode();
-        var workDir = makeJobWorkDir("draft");
-        var expandFlag = (mode === "generative_expand") ? "true" : "false";
-        var exportScript = "$.global.QwenHost.exportDualViewAssets(" +
-            JSON.stringify(workDir) + "," +
-            String(adv.paddingRatio) + "," +
-            expandFlag + ")";
+        var styledPrompt = applyStyleToPrompt(prompt);
 
-        evalHostJson(exportScript, function (expErr, expRes) {
-            if (expErr || !expRes) {
-                setRunning(false);
-                hideProgress();
-                showError(expErr ? expErr.message : "Failed to export document assets.");
-                return;
-            }
-            state.lastExport = expRes;
-            state.activeGroupName = sanitizeGroupName(prompt);
+        /* Always refresh live Photoshop context so Selection / Layer Mask is captured automatically. */
+        refreshDocumentContext(function () {
+            var mode = getActiveMode();
+            var workDir = makeJobWorkDir("draft");
+            var expandFlag = (mode === "generative_expand") ? "true" : "false";
+            var exportScript = "$.global.QwenHost.exportDualViewAssets(" +
+                JSON.stringify(workDir) + "," +
+                String(adv.paddingRatio) + "," +
+                expandFlag + ")";
 
-            var refPaths = [];
-            var i;
-            for (i = 0; i < state.refs.length; i++) {
-                refPaths.push(state.refs[i].path);
-            }
-
-            var jobId = global.QwenGenerateId ? global.QwenGenerateId("draft") : ("draft_" + String((new Date()).getTime()));
-            state.activeJobId = jobId;
-
-            var preserveRgba = (mode === "generative_expand") ? false : !!el("rgbaToggle").checked;
-            var payload = {
-                job_id: jobId,
-                mode: mode,
-                prompt: prompt,
-                local_crop_path: expRes.localCropPath,
-                local_mask_path: expRes.localMaskPath,
-                global_overview_path: expRes.globalOverviewPath || null,
-                skip_global_overview: !!expRes.skipGlobalOverview,
-                ref_images: refPaths,
-                bbox: expRes.bbox,
-                doc_w: expRes.docWidth,
-                doc_h: expRes.docHeight,
-                crop_w: expRes.cropWidth,
-                crop_h: expRes.cropHeight,
-                preserve_rgba: preserveRgba,
-                model_preset: adv.modelPreset,
-                upscaler_preset: adv.upscalerPreset,
-                hardware_profile: adv.hardwareProfile,
-                vram_safety_cap: isVramSafetyCapEnabled(),
-                draft_steps: adv.draftSteps,
-                final_steps: adv.finalSteps,
-                padding_ratio: adv.paddingRatio,
-                seed: adv.seedLocked ? adv.seed : -1
-            };
-
-            setProgressStage("Encode", 25, "Encoding prompt & context...");
-            startJobProgressPolling(jobId);
-
-            state.ipc.generateDrafts(payload, {
-                jobId: jobId,
-                onProgress: function (prog) {
-                    if (prog) {
-                        setProgressStage(prog.stage || "Diffusion", prog.progress || 50, prog.message || "Generating drafts...");
-                    }
-                }
-            }, function (apiErr, res) {
-                stopProgressPolling();
-                setRunning(false);
-                if (apiErr || !res) {
+            evalHostJson(exportScript, function (expErr, expRes) {
+                if (expErr || !expRes) {
+                    setRunning(false);
                     hideProgress();
-                    showError(apiErr ? apiErr.message : "Draft generation failed.");
+                    showError(expErr ? expErr.message : "Failed to export document assets.");
                     return;
                 }
-                setProgressStage("Decode", 100, "3 draft candidates ready");
-                if (res.plan) {
-                    var b = expRes.selectionBounds || expRes.bbox;
-                    renderResolutionPlanText(res.plan, b[2] - b[0], b[3] - b[1]);
+                state.lastExport = expRes;
+                state.activeGroupName = sanitizeGroupName(prompt);
+
+                var refPaths = [];
+                var i;
+                for (i = 0; i < state.refs.length; i++) {
+                    refPaths.push(state.refs[i].path);
                 }
-                var candidates = res.candidates || res.drafts || [];
-                showDraftCandidates(res.session_id || jobId, candidates);
-                setTimeout(hideProgress, 900);
+
+                var jobId = global.QwenGenerateId ? global.QwenGenerateId("draft") : ("draft_" + String((new Date()).getTime()));
+                state.activeJobId = jobId;
+
+                var preserveRgba = (mode === "generative_expand") ? false : !!el("rgbaToggle").checked;
+                var payload = {
+                    job_id: jobId,
+                    mode: mode,
+                    prompt: styledPrompt,
+                    local_crop_path: expRes.localCropPath,
+                    local_mask_path: expRes.localMaskPath,
+                    global_overview_path: expRes.globalOverviewPath || null,
+                    skip_global_overview: !!expRes.skipGlobalOverview,
+                    ref_images: refPaths,
+                    bbox: expRes.bbox,
+                    doc_w: expRes.docWidth,
+                    doc_h: expRes.docHeight,
+                    crop_w: expRes.cropWidth,
+                    crop_h: expRes.cropHeight,
+                    preserve_rgba: preserveRgba,
+                    model_preset: adv.modelPreset,
+                    upscaler_preset: adv.upscalerPreset,
+                    hardware_profile: adv.hardwareProfile,
+                    vram_safety_cap: isVramSafetyCapEnabled(),
+                    draft_steps: adv.draftSteps,
+                    final_steps: adv.finalSteps,
+                    padding_ratio: adv.paddingRatio,
+                    seed: adv.seedLocked ? adv.seed : -1
+                };
+
+                setProgressStage("Encode", 25, "Encoding prompt, mask & overview...");
+                startJobProgressPolling(jobId);
+
+                state.ipc.generateDrafts(payload, {
+                    jobId: jobId,
+                    onProgress: function (prog) {
+                        if (prog) {
+                            setProgressStage(prog.stage || "Diffusion", prog.progress || 50, prog.message || "Generating drafts...");
+                        }
+                    }
+                }, function (apiErr, res) {
+                    stopProgressPolling();
+                    setRunning(false);
+                    if (apiErr || !res) {
+                        hideProgress();
+                        showError(apiErr ? apiErr.message : "Draft generation failed.");
+                        return;
+                    }
+                    setProgressStage("Decode", 100, "3 draft candidates ready");
+                    if (res.plan) {
+                        var b = expRes.selectionBounds || expRes.bbox;
+                        renderResolutionPlanText(res.plan, b[2] - b[0], b[3] - b[1]);
+                    }
+                    var candidates = res.candidates || res.drafts || [];
+                    showDraftCandidates(res.session_id || jobId, candidates);
+                    setTimeout(hideProgress, 900);
+                });
             });
         });
     }
@@ -849,10 +916,10 @@
         });
     }
 
-    function toggleAdvancedDrawer() {
-        var drawer = el("advancedDrawer");
-        var btn = el("advancedToggleBtn");
-        var chev = el("advancedChevron");
+    function toggleAccordion(drawerId, btnId, chevronId) {
+        var drawer = el(drawerId);
+        var btn = el(btnId);
+        var chev = el(chevronId);
         var isHidden = hasClass(drawer, "hidden");
         if (isHidden) {
             removeClass(drawer, "hidden");
@@ -863,6 +930,14 @@
             btn.setAttribute("aria-expanded", "false");
             chev.innerHTML = "&#9656;";
         }
+    }
+
+    function toggleRefsDrawer() {
+        toggleAccordion("refsDrawer", "refsToggleBtn", "refsChevron");
+    }
+
+    function toggleAdvancedDrawer() {
+        toggleAccordion("advancedDrawer", "advancedToggleBtn", "advancedChevron");
     }
 
     function handleFreeVram() {
@@ -931,6 +1006,7 @@
             switchVariationByDelta(1);
         };
         el("renderAnotherSeedBtn").onclick = handleRenderAnotherSeed;
+        el("refsToggleBtn").onclick = toggleRefsDrawer;
         el("advancedToggleBtn").onclick = toggleAdvancedDrawer;
         el("hardwareProfileSelect").onchange = requestPlanPreview;
         el("contextPaddingInput").onchange = requestPlanPreview;
@@ -942,6 +1018,28 @@
         };
         el("freeVramBtn").onclick = handleFreeVram;
         el("stopBackendBtn").onclick = handleStopBackend;
+
+        var sKey;
+        for (sKey in STYLE_CHIP_IDS) {
+            if (STYLE_CHIP_IDS.hasOwnProperty(sKey)) {
+                (function (key) {
+                    var chipBtn = el(STYLE_CHIP_IDS[key]);
+                    if (chipBtn) {
+                        chipBtn.onclick = function () {
+                            selectStyleChip(key);
+                        };
+                    }
+                })(sKey);
+            }
+        }
+
+        if (global.addEventListener) {
+            global.addEventListener("focus", function () {
+                if (!state.running) {
+                    refreshDocumentContext();
+                }
+            });
+        }
 
         var i;
         for (i = 0; i < 3; i++) {
