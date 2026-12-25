@@ -58,16 +58,51 @@ html, body {
   font-weight: 600;
   letter-spacing: 0.1px;
   color: #f3f4f8;
-  margin-right: 6px;
+  margin-right: 7px;
   white-space: nowrap;
+}
+
+.connect-pill-btn {
+  display: -webkit-flex;
+  display: flex;
+  -webkit-align-items: center;
+  align-items: center;
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #3c404e;
+  background-color: #282b35;
+  color: #d6dbe8;
+  font-family: inherit;
+  font-size: 9.5px;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+  white-space: nowrap;
+}
+
+.connect-pill-btn:hover {
+  background-color: #323644;
+  border-color: #5a627b;
+}
+
+.connect-pill-btn.is-online {
+  border-color: rgba(52, 211, 153, 0.45);
+  background-color: rgba(16, 185, 129, 0.12);
+}
+
+.connect-pill-btn.is-offline {
+  border-color: rgba(125, 110, 240, 0.65);
+  background-color: rgba(109, 92, 231, 0.2);
 }
 
 .status-dot {
   display: inline-block;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  margin-right: 7px;
+  margin-right: 5px;
   -webkit-flex-shrink: 0;
   flex-shrink: 0;
 }
@@ -923,7 +958,7 @@ html, body {
 }
 
 .drawer-actions .btn-subtle-sm {
-  width: 48%;
+  width: 31.5%;
   text-align: center;
 }
 

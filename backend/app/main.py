@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import secrets
 import signal
 import threading
@@ -58,6 +59,31 @@ from .sd_runner import GenerationRequest, SDRunner
 logger = logging.getLogger(__name__)
 
 APP_VERSION = "0.2.0"
+
+
+def _summarize_runtime_error(exc: Exception) -> str:
+    """Extract a concise, user-readable message from backend/sd-cli exceptions."""
+    text = str(exc or "").strip()
+    if not text:
+        return exc.__class__.__name__
+
+    err_lines = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip().startswith("[E]")
+    ]
+    if err_lines:
+        concise = " | ".join(err_lines[:2])
+        concise = re.sub(r"\s+---\s+[\w.]+:\d+", "", concise)
+        if "read tensor data failed" in concise.lower():
+            concise += (
+                " (Low free RAM/virtual memory while Photoshop is open. "
+                "Close unused apps or restart backend with mmap/disk streaming.)"
+            )
+        return concise
+
+    first_line = text.splitlines()[0].strip()
+    return first_line[:360] if first_line else exc.__class__.__name__
 
 
 def _schedule_process_shutdown(delay_sec: float = 0.25) -> None:
@@ -1135,6 +1161,16 @@ def create_app(
         body = ErrorResponse(error="not_found", detail=str(exc), status_code=404)
         return JSONResponse(status_code=404, content=body.model_dump())
 
+    @application.exception_handler(Exception)
+    async def _handle_unexpected(_request: Any, exc: Exception) -> JSONResponse:
+        logger.exception("Unhandled backend exception")
+        body = ErrorResponse(
+            error="internal_error",
+            detail=_summarize_runtime_error(exc),
+            status_code=500,
+        )
+        return JSONResponse(status_code=500, content=body.model_dump())
+
     @application.get("/health", response_model=HealthResponse)
     def get_health() -> HealthResponse:
         return service.health()
@@ -1157,6 +1193,8 @@ def create_app(
             return service.run_draft(req)
         except JobCancelledError as exc:
             raise _http_error(409, "job_cancelled", str(exc)) from exc
+        except RuntimeError as exc:
+            raise _http_error(500, "generation_failed", _summarize_runtime_error(exc)) from exc
 
     @application.post("/jobs/final", response_model=FinalResponse)
     def post_final(req: FinalRequest) -> FinalResponse:
@@ -1164,6 +1202,8 @@ def create_app(
             return service.run_final(req)
         except JobCancelledError as exc:
             raise _http_error(409, "job_cancelled", str(exc)) from exc
+        except RuntimeError as exc:
+            raise _http_error(500, "generation_failed", _summarize_runtime_error(exc)) from exc
 
     @application.get("/jobs/{job_id}", response_model=JobStatusResponse)
     def get_job(job_id: str) -> JobStatusResponse:

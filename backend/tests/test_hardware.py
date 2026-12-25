@@ -32,11 +32,14 @@ def test_resolve_profile_ultra_low_boundary_and_cpu() -> None:
         assert "--offload-to-cpu" in profile.sd_flags
         assert "--clip-on-cpu" in profile.sd_flags
         assert "--vae-tiling" in profile.sd_flags
+        assert "--mmap" in profile.sd_flags
+        assert "--params-backend" in profile.sd_flags
+        assert "disk" in profile.sd_flags
         assert profile.clip_on_cpu is True
         assert profile.offload_to_cpu is True
         assert profile.diffusion_fa is True
         assert profile.vae_tiling is True
-        assert profile.prefix_cache_type == "f16"
+        assert profile.prefix_cache_type == "q8_0"
 
 
 def test_resolve_profile_mid_tier() -> None:

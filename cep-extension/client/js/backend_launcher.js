@@ -244,5 +244,17 @@
         }
     };
 
+    BackendLauncher.prototype.restartLocalBackend = function (onStateChange, callback) {
+        var self = this;
+        var notify = (typeof onStateChange === "function") ? onStateChange : function () {};
+        var done = (typeof callback === "function") ? callback : function () {};
+        notify("Restarting...");
+        this.stopLocalBackend(function () {
+            setTimeout(function () {
+                self.ensureRunning(onStateChange, done);
+            }, 900);
+        });
+    };
+
     global.QwenBackendLauncher = BackendLauncher;
 })(window);

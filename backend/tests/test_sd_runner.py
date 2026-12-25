@@ -77,8 +77,11 @@ def test_build_cli_command_includes_rgba_refs_sigmas_and_profile_flags(tmp_path:
     assert "--vae-tiling" in cmd
     assert "--vae-tile-size" in cmd
     assert cmd[cmd.index("--vae-tile-size") + 1] == "512"
+    assert "--mmap" in cmd
+    assert "--params-backend" in cmd
+    assert cmd[cmd.index("--params-backend") + 1] == "disk"
     assert "--model-args" in cmd
-    assert "qwen_image_2_1_prefix_cache_type=f16" in cmd
+    assert "qwen_image_2_1_prefix_cache_type=q8_0" in cmd
     assert "-o" in cmd
 
     prompt_idx = cmd.index("-p") + 1
