@@ -152,33 +152,85 @@
     }
 
     function setConnectionStatus(statusKey, labelText) {
+        var btn = el("connectBtn");
         var dot = el("statusDot");
         var textEl = el("statusText");
         removeClass(dot, "status-online");
         removeClass(dot, "status-starting");
         removeClass(dot, "status-offline");
+        removeClass(btn, "is-online");
+        removeClass(btn, "is-offline");
+        removeClass(textEl, "hidden");
+
+        var displayLabel = labelText;
         if (statusKey === "online") {
             addClass(dot, "status-online");
+            addClass(btn, "is-online");
             state.online = true;
-            if (dot) {
-                dot.title = String(labelText || "Online");
-            }
-            setText("statusText", "");
-            addClass(textEl, "hidden");
-            return;
-        }
-        if (statusKey === "starting") {
+            displayLabel = "Online";
+        } else if (statusKey === "starting") {
             addClass(dot, "status-starting");
             state.online = false;
+            displayLabel = labelText || "Connecting...";
         } else {
             addClass(dot, "status-offline");
+            addClass(btn, "is-offline");
             state.online = false;
+            displayLabel = "Connect";
         }
-        if (dot) {
-            dot.title = String(labelText || statusKey);
+        if (btn) {
+            btn.title = String(labelText || displayLabel) + " — Click to connect / reconnect";
         }
-        removeClass(textEl, "hidden");
-        setText("statusText", labelText);
+        setText("statusText", displayLabel);
+    }
+
+    function connectToBackend(clearErr) {
+        if (clearErr) {
+            showError("");
+        }
+        setConnectionStatus("starting", "Connecting...");
+        state.launcher.ensureRunning(function (msg) {
+            setConnectionStatus("starting", msg);
+        }, function (err, info) {
+            if (err) {
+                setConnectionStatus("offline", "Connect");
+                setText("statusMessageFooter", err.message);
+                return;
+            }
+            var mode = (info && info.transport) ? info.transport : state.ipc.getTransport();
+            updateTransportBadge(mode);
+            setConnectionStatus("online", info && info.launched ? "Online (Local)" : "Online");
+            var ver = (info && info.health && info.health.version) ? String(info.health.version) : "";
+            if (ver && ver < "0.2.0") {
+                setText("statusMessageFooter", "Old backend v" + ver + " — click Restart");
+            } else {
+                setText("statusMessageFooter", mode + (ver ? (" v" + ver) : ""));
+            }
+            fetchBackendMetadata();
+        });
+    }
+
+    function handleConnectClick() {
+        connectToBackend(true);
+    }
+
+    function handleRestartBackend() {
+        showError("");
+        setConnectionStatus("starting", "Restarting...");
+        state.launcher.restartLocalBackend(function (msg) {
+            setConnectionStatus("starting", msg);
+        }, function (err, info) {
+            if (err) {
+                setConnectionStatus("offline", "Connect");
+                showError("Restart failed: " + err.message);
+                return;
+            }
+            var mode = (info && info.transport) ? info.transport : state.ipc.getTransport();
+            updateTransportBadge(mode);
+            setConnectionStatus("online", "Online");
+            setText("statusMessageFooter", "Backend restarted");
+            fetchBackendMetadata();
+        });
     }
 
     function updateTransportBadge(mode) {
@@ -1520,6 +1572,7 @@
     }
 
     function bindEvents() {
+        el("connectBtn").onclick = handleConnectClick;
         el("tabEditBtn").onclick = function () {
             switchTab("edit");
         };
@@ -1576,6 +1629,7 @@
             }
         };
         el("freeVramBtn").onclick = handleFreeVram;
+        el("restartBackendBtn").onclick = handleRestartBackend;
         el("stopBackendBtn").onclick = handleStopBackend;
 
         el("previewCropTile").onclick = function () {
@@ -1699,24 +1753,7 @@
         renderAssetRefTray();
         refreshDocumentContext();
 
-        setConnectionStatus("starting", "Connecting...");
-        state.launcher.ensureRunning(function (msg) {
-            setConnectionStatus("starting", msg);
-        }, function (err, info) {
-            if (err) {
-                setConnectionStatus("offline", "Offline");
-                setText("statusMessageFooter", err.message);
-                return;
-            }
-            var mode = (info && info.transport) ? info.transport : state.ipc.getTransport();
-            updateTransportBadge(mode);
-            setConnectionStatus("online", info && info.launched ? "Online (Local)" : "Online");
-            var ver = (info && info.health && info.health.version) ? String(info.health.version) : "";
-            if (ver && ver < "0.2.0") {
-                setText("statusMessageFooter", "Old backend v" + ver + " — restart backend");
-            }
-            fetchBackendMetadata();
-        });
+        connectToBackend(false);
     }
 
     if (document.readyState === "loading") {

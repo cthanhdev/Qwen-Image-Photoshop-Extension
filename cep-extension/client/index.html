@@ -11,9 +11,11 @@
     <!-- Minimal Studio Header -->
     <header class="studio-header">
       <div class="header-left">
-        <span id="statusDot" class="status-dot status-offline" title="Backend Status"></span>
         <span class="brand-title">Qwen Studio</span>
-        <span id="statusText" class="status-text">Starting...</span>
+        <button id="connectBtn" type="button" class="connect-pill-btn" title="Click to connect or reconnect local backend">
+          <span id="statusDot" class="status-dot status-offline"></span>
+          <span id="statusText" class="status-text">Connect</span>
+        </button>
       </div>
       <div class="header-actions">
         <button id="previewInputBtn" type="button" class="btn-subtle-sm" title="Capture and inspect Mask, Crop, and Overview">Check Input</button>
@@ -347,7 +349,8 @@
 
         <div class="form-row-grid drawer-actions">
           <button id="freeVramBtn" type="button" class="btn-subtle-sm">Free VRAM</button>
-          <button id="stopBackendBtn" type="button" class="btn-subtle-sm btn-danger">Stop Backend</button>
+          <button id="restartBackendBtn" type="button" class="btn-subtle-sm">Restart</button>
+          <button id="stopBackendBtn" type="button" class="btn-subtle-sm btn-danger">Stop</button>
         </div>
       </div>
     </section>
