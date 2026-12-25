@@ -1,0 +1,72 @@
+# Project Decisions Log
+
+> Concise log of confirmed architectural, workflow, and tooling decisions.
+> Read on demand. Append new entries as `DEC-XXX`.
+
+## DEC-001: Agent Rules & Shared Memory Structure
+- **Status**: Accepted
+- **Decision**: Use `AGENTS.md` at repository root for core universal rules, `.agents/rules/` for future modular rules, and `.agents/memory/` (`project-overview.md`, `decisions.md`, `progress.md`) committed to Git for shared project memory.
+- **Rationale**: `AGENTS.md` is portable across Antigravity and other AI coding tools. Splitting memory into static overview vs. on-demand decisions/progress keeps always-on token usage low.
+
+## DEC-002: Strict Portability & Zero-Hardcode Policy
+- **Status**: Accepted
+- **Decision**: Prohibit hardcoded absolute paths, OS-specific separators, hardcoded IPs/hosts/ports/URLs, usernames, and secrets across the entire repository; require externalized config (`.env` + `.env.example`) and cross-platform compatibility.
+- **Rationale**: Anyone cloning the repository must be able to run it on any machine (Windows/macOS/Linux) without modifying source files.
+
+## DEC-003: Language & Context Discipline
+- **Status**: Accepted
+- **Decision**: Author all rules, memory files, and repository artifacts in concise English while communicating with the user in Vietnamese. Auto-load `project-overview.md` and auto-update memory on significant milestones with a brief summary.
+- **Rationale**: Concise English improves LLM instruction adherence and token efficiency while keeping the repository accessible for open/shared development.
+
+## DEC-004: Photoshop Extension Platform — Thin ES5 CEP Panel
+- **Status**: Accepted
+- **Decision**: Target Windows Photoshop CC 2015–2025+ using a sideloaded CEP Panel (CSXS 6.0+ with `PlayerDebugMode=1`) authored in ES5-compatible JavaScript plus ExtendScript (`.jsx`), rather than UXP.
+- **Rationale**: Guarantees 100% offline installation without Adobe Marketplace review or Creative Cloud, and avoids Chromium/Node runtime breakage across legacy CEP 6–8 (CC 2015–2019) through modern CEP 11–12.
+
+## DEC-005: Local Backend Stack & Dual IPC Transport
+- **Status**: Accepted
+- **Decision**: Implement a standalone Python Local Backend (FastAPI + Pillow/OpenCV/NumPy) with 1-click local venv setup, communicating with the CEP Panel via configurable localhost HTTP plus an automatic File-Queue IPC fallback.
+- **Rationale**: Offloads heavy image processing (adaptive cropping, feathering, color/edge blending) and `stable-diffusion.cpp` lifecycle management out of legacy CEP runtimes, while File-Queue IPC guarantees operation even when firewall rules block Photoshop loopback networking.
+
+## DEC-006: Adaptive Hardware Profiles (4 GB VRAM Minimum Baseline)
+- **Status**: Accepted
+- **Decision**: Support automatic GPU/VRAM/RAM profiling with configurable tiers starting from a 4 GB VRAM / 16 GB RAM baseline (Low-VRAM On-Demand `sd-cli` with CUDA + `--diffusion-fa` + `--offload-to-cpu` + `--clip-on-cpu` + `--vae-tiling`, auto-releasing VRAM/RAM after each run) up to 16–24 GB+ VRAM (persistent `sd-server` Warm mode).
+- **Rationale**: Prevents OOM crashes while running alongside Photoshop on 4 GB VRAM machines without sacrificing maximum speed on high-VRAM GPUs.
+
+## DEC-007: Unified 5-Mode AI Pipeline & Non-Destructive Layer UX
+- **Status**: Accepted
+- **Decision**: Support all 5 Photoshop-equivalent & model-native modes on one unified pipeline (Generative Fill, Generative Expand, Global Image Edit, Multi-Reference Editing, Text-to-Image) with Variations. Output results as a standard non-destructive Photoshop Layer Group carrying a feathered selection Layer Mask and switchable Variation sub-layers, controlled via a 2-tier Simple + Advanced Drawer UI.
+- **Rationale**: Unlocks Qwen-Image-2.1-Turbo's full multimodal editing capabilities, preserves native `.PSD` portability across any Photoshop version, and keeps the default UI clean while exposing pro controls when needed.
+
+## DEC-008: Open Model Preset Architecture
+- **Status**: Accepted
+- **Decision**: Make `Qwen-Image-2.1-Turbo` (DiT GGUF + Qwen3-VL-8B LLM + mmproj + VAE + 8-step Turbo sigmas, `cfg=1.0`, `euler`) the flagship default preset, while designing an open preset registry for other quantizations (e.g., `Q3_K_XL`) and `stable-diffusion.cpp`-compatible GGUF models. Provide optional CLI download helper scripts while keeping runtime 100% offline.
+- **Rationale**: Enables tuning quality vs. speed on low-VRAM hardware and future-proofs the extension beyond a single checkpoint.
+
+## DEC-009: 3-Zone Hardware-Aware Adaptive Resolution & Built-in Tiled AI Upscaling
+- **Status**: Accepted
+- **Decision**: Enforce Qwen-Image-2.1's multiple-of-32 dimension rule with a 3-zone planner driven by a Hardware-Aware Max Cap (`768–1024px` on 4–6 GB VRAM, `1024–1536px` on 8–12 GB, up to native `2048×2048` / `2752px` on 16–24 GB+):
+  1. Below `512px` floor: expand context padding to reach `512px` minimum without distorting small masks.
+  2. Between `512px` and `Hardware_Max`: render at exact snapped crop dimensions (zero wasted compute, no upscaling needed).
+  3. Above `Hardware_Max`: downscale crop to `Hardware_Max` for optimal model inference, then automatically run `stable-diffusion.cpp`'s native tiled ESRGAN upscaler (`--upscale-model`, `--upscale-tile-size 128`, defaulting to `4x_NMKD-Siax_200k` / `RealESRGAN_x4plus`, with `4x-UltraSharp` and `RealESRGAN_x2plus` presets) + Lanczos fit to exact Photoshop mask pixels.
+- **Rationale**: Guarantees OOM-free execution on 4 GB VRAM while preserving 1:1 native sharpness on oversized masks without adding heavy PyTorch dependencies.
+
+## DEC-010: 2-Stage Workflow — 3-Candidate Draft Preview → Seed-Locked Final HQ Re-render
+- **Status**: Accepted
+- **Decision**: Default panel workflow runs in two stages: (1) generate 3 fast, lowest-safe-quality draft previews (`512px` class, reduced steps) displayed in the panel with their saved seeds without touching Photoshop layers; (2) when the user picks a candidate, re-render from scratch inside the diffusion model using that locked seed at full target resolution and full 8 Turbo steps (triggering automatic AI upscale only if the mask exceeds `Hardware_Max`), then insert into a non-destructive Photoshop Layer Group + Layer Mask. Offer optional `Strict Layout Lock` (low-strength refine) in Advanced settings.
+- **Rationale**: Maximizes iteration speed and user control on constrained VRAM while ensuring final output is true full-quality model synthesis rather than an upscaled blurry draft.
+
+## DEC-011: Dual-View Context Input & 5-Layer Zero-Bleed Compositing
+- **Status**: Accepted
+- **Decision**: For localized masked edits, export two images from Photoshop simultaneously: (1) a clean, lightweight full-canvas overview (`global_overview.png`, ~512px, skipped if selection ≥ 70% of canvas) and (2) the padded local crop + exact selection alpha mask (`local_crop.png`, `local_mask.png`) anchored by integer bounding-box coordinates `[x1, y1, x2, y2]`. Feed both via Qwen-Image-2.1 multi-reference (`-r local_crop -r global_overview` + `--model-args qwen_image_2_1_prefix_cache_type=f16`) with relative spatial location hints in the prompt wrapper. Enforce zero-bleed alignment in post-processing via: integer coordinate placement, strict exterior zero-alpha clipping with inward-only feathering, Delta-LAB exterior-ring color/luminance drift calibration, optional grain/sharpness matching, and editable Photoshop Layer Mask output.
+- **Rationale**: Solves local context blindness (global lighting, environment, perspective) while preventing AI drift outside the user's selection, color cast seams, and pixel misalignment.
+
+## DEC-012: Packaging & Runtime — Native Windows Portable Primary + Optional Docker
+- **Status**: Accepted
+- **Decision**: Ship a self-contained **Native Windows Portable** setup (local portable Python/`uv` runtime + prebuilt `stable-diffusion.cpp` CUDA/Vulkan binaries inside one directory, requiring no system Python, CUDA Toolkit, or Docker Desktop) with **automatic background launch from the CEP Panel** (plus manual `start_backend.bat` for debugging). Provide an **optional** `docker/` (`Dockerfile` + `docker-compose.yml`) strictly for the Backend service on 32 GB+ RAM workstations, Linux hosts, or dedicated LAN GPU servers (CEP always remains natively installed in Photoshop; panel skips auto-launch when connected to an already-running/remote backend).
+- **Rationale**: Eliminates Docker Desktop/WSL2's 2–4 GB RAM overhead and 5–10x NTFS `mmap` slowdown on the 16 GB RAM / 4 GB VRAM baseline while preserving easy zero-friction installation and future server-offload flexibility.
+
+## DEC-013: End-to-End 32-bit RGBA Transparency Preservation
+- **Status**: Accepted
+- **Decision**: Preserve transparent backgrounds across the entire pipeline by exporting 32-bit RGBA PNGs from Photoshop, auto-detecting transparency (with a manual panel override, auto-disabled in Generative Expand), and triggering Qwen-Image-2.1's native RGBA prompt directive (`"This is an RGBA image with transparency... The image has alpha channel and the background is transparent."`). Make all downstream operations alpha-safe: edge-dilated RGB + separate Alpha channel tiled ESRGAN upscaling to eliminate fringe halos, opaque-only (`alpha > 200`) Delta-LAB/grain sampling, combined `ai_alpha * selection_inward_mask` compositing (plus optional `Lock Original Alpha`), and 32-bit RGBA import back into Photoshop.
+- **Rationale**: Ensures cutouts, stickers, transparent layers, and isolated assets retain clean native transparency (including semi-transparent edges/hair/glass) without black/white matte corruption.
