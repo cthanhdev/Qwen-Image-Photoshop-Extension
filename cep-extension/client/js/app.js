@@ -1711,6 +1711,10 @@
             var mode = (info && info.transport) ? info.transport : state.ipc.getTransport();
             updateTransportBadge(mode);
             setConnectionStatus("online", info && info.launched ? "Online (Local)" : "Online");
+            var ver = (info && info.health && info.health.version) ? String(info.health.version) : "";
+            if (ver && ver < "0.2.0") {
+                setText("statusMessageFooter", "Old backend v" + ver + " — restart backend");
+            }
             fetchBackendMetadata();
         });
     }

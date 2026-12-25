@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import secrets
+import signal
 import threading
 import time
 import uuid
@@ -55,7 +57,22 @@ from .sd_runner import GenerationRequest, SDRunner
 
 logger = logging.getLogger(__name__)
 
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
+
+
+def _schedule_process_shutdown(delay_sec: float = 0.25) -> None:
+    """Trigger graceful SIGTERM shutdown shortly after responding to `/shutdown`."""
+    pid = os.getpid()
+
+    def _terminate() -> None:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+    timer = threading.Timer(max(0.05, delay_sec), _terminate)
+    timer.daemon = True
+    timer.start()
 
 
 class JobCancelledError(RuntimeError):
@@ -1022,6 +1039,9 @@ class BackendService:
                 return 200, self.cancel_job(job_id).model_dump()
             if normalized in ("free_vram", "vram/free"):
                 return 200, self.free_vram().model_dump()
+            if normalized == "shutdown":
+                _schedule_process_shutdown()
+                return 200, {"ok": True, "message": "Backend shutting down"}
             # Support REST-style dynamic paths used by the ES5 CEP File-IPC client.
             if normalized.startswith("jobs/"):
                 parts = normalized.split("/")
@@ -1156,6 +1176,11 @@ def create_app(
     @application.post("/vram/free", response_model=FreeVramResponse)
     def post_free_vram() -> FreeVramResponse:
         return service.free_vram()
+
+    @application.post("/shutdown")
+    def post_shutdown() -> dict[str, Any]:
+        _schedule_process_shutdown()
+        return {"ok": True, "message": "Backend shutting down"}
 
     return application
 

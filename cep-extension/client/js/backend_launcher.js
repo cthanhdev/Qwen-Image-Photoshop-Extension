@@ -195,6 +195,16 @@
 
         if (!this.childProcess || !this.childProcess.pid) {
             this.launchedByPanel = false;
+            if (this.ipcClient && typeof this.ipcClient.shutdownBackend === "function") {
+                this.ipcClient.shutdownBackend(function (err) {
+                    if (err) {
+                        done(null, { stopped: false, reason: "Could not stop backend (" + err.message + ")" });
+                        return;
+                    }
+                    done(null, { stopped: true, viaApi: true });
+                });
+                return;
+            }
             done(null, { stopped: false, reason: "No panel-owned backend process running" });
             return;
         }

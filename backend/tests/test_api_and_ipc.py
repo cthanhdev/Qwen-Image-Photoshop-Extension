@@ -346,3 +346,23 @@ def test_file_queue_ipc_atomic_round_trip(tmp_path: Path) -> None:
     assert progress_file.is_file()
     progress_data = json.loads(progress_file.read_text(encoding="utf-8"))
     assert progress_data["status"] == "completed"
+
+
+def test_health_version_and_shutdown_endpoint(tmp_path: Path, monkeypatch: Any) -> None:
+    """Confirm `/health` reports v0.2.0 and `/shutdown` triggers scheduled shutdown."""
+    settings = _make_settings(tmp_path)
+    runner = MockSDRunner()
+    app = create_app(settings=settings, runner=runner, start_ipc=False)
+
+    called: list[bool] = []
+    monkeypatch.setattr("backend.app.main._schedule_process_shutdown", lambda: called.append(True))
+
+    with TestClient(app) as client:
+        r_health = client.get("/health")
+        assert r_health.status_code == 200
+        assert r_health.json()["version"] == "0.2.0"
+
+        r_shutdown = client.post("/shutdown")
+        assert r_shutdown.status_code == 200
+        assert r_shutdown.json()["ok"] is True
+        assert called == [True]
