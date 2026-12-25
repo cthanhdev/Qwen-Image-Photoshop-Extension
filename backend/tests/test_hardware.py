@@ -25,7 +25,8 @@ def test_resolve_profile_ultra_low_boundary_and_cpu() -> None:
         profile = resolve_profile("auto", hw=hw)
         assert profile.name == "ultra_low"
         assert profile.engine_mode == "sd_cli"
-        assert profile.max_render_dim == 1024
+        assert profile.max_render_dim == 2048
+        assert profile.vram_safety_max_dim == 1024
         assert profile.draft_dim == 512
         assert "--diffusion-fa" in profile.sd_flags
         assert "--offload-to-cpu" in profile.sd_flags
@@ -46,7 +47,8 @@ def test_resolve_profile_mid_tier() -> None:
         profile = resolve_profile("auto", hw=hw)
         assert profile.name == "mid"
         assert profile.engine_mode == "sd_cli"
-        assert profile.max_render_dim == 1536
+        assert profile.max_render_dim == 2048
+        assert profile.vram_safety_max_dim == 1536
         assert profile.draft_dim == 512
         assert "--diffusion-fa" in profile.sd_flags
         assert "--offload-to-cpu" in profile.sd_flags
@@ -61,6 +63,7 @@ def test_resolve_profile_high_tier() -> None:
     assert profile.name == "high"
     assert profile.engine_mode == "sd_server"
     assert profile.max_render_dim == 2048
+    assert profile.vram_safety_max_dim == 2048
     assert profile.draft_dim == 512
     assert "--diffusion-fa" in profile.sd_flags
     assert profile.offload_to_cpu is False
