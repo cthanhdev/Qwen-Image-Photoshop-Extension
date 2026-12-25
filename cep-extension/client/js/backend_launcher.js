@@ -1,0 +1,238 @@
+/* ES5 local backend lifecycle manager: silent auto-launch when offline + clean stop. */
+(function (global) {
+    "use strict";
+
+    function BackendLauncher(config, ipcClient) {
+        this.config = config || {};
+        this.ipcClient = ipcClient;
+        this.childProcess = null;
+        this.launchedByPanel = false;
+        this.starting = false;
+
+        var req = (global.QwenConfigLoader && global.QwenConfigLoader.getNodeRequire)
+            ? global.QwenConfigLoader.getNodeRequire()
+            : null;
+        this.fs = null;
+        this.pathMod = null;
+        this.cp = null;
+        this.proc = null;
+
+        if (req) {
+            try {
+                this.fs = req("fs");
+                this.pathMod = req("path");
+                this.cp = req("child_process");
+            } catch (err) {
+                this.fs = null;
+                this.pathMod = null;
+                this.cp = null;
+            }
+            if (typeof global.process !== "undefined") {
+                this.proc = global.process;
+            } else if (typeof global.cep_node !== "undefined" && global.cep_node.process) {
+                this.proc = global.cep_node.process;
+            }
+        }
+    }
+
+    BackendLauncher.prototype.resolveLocalBackendEntry = function () {
+        if (!this.fs || !this.pathMod || !this.config.projectRoot) {
+            return null;
+        }
+        var backendDir = this.pathMod.join(this.config.projectRoot, "backend");
+        var mainPy = this.pathMod.join(backendDir, "app", "main.py");
+        if (!this.fs.existsSync(mainPy)) {
+            return null;
+        }
+        var pythonBin = this.config.pythonExecutable || "";
+        if (pythonBin && !this.fs.existsSync(pythonBin)) {
+            pythonBin = "";
+        }
+        if (!pythonBin) {
+            var isWin = this.proc && this.proc.platform === "win32";
+            var venvCandidate = isWin
+                ? this.pathMod.join(this.config.projectRoot, ".venv", "Scripts", "python.exe")
+                : this.pathMod.join(this.config.projectRoot, ".venv", "bin", "python");
+            if (this.fs.existsSync(venvCandidate)) {
+                pythonBin = venvCandidate;
+            } else {
+                pythonBin = isWin ? "python.exe" : "python3";
+            }
+        }
+        return {
+            backendDir: backendDir,
+            mainPy: mainPy,
+            pythonBin: pythonBin
+        };
+    };
+
+    BackendLauncher.prototype.waitForHealth = function (maxWaitMs, intervalMs, callback) {
+        var self = this;
+        var started = (new Date()).getTime();
+        var done = false;
+
+        function poll() {
+            if (done) {
+                return;
+            }
+            self.ipcClient.checkHealth(function (err, data, transport) {
+                if (!err) {
+                    done = true;
+                    callback(null, data, transport);
+                    return;
+                }
+                if (((new Date()).getTime() - started) >= maxWaitMs) {
+                    done = true;
+                    callback(new Error("Backend did not become ready in time"), null, transport);
+                    return;
+                }
+                setTimeout(poll, intervalMs);
+            });
+        }
+        setTimeout(poll, 450);
+    };
+
+    BackendLauncher.prototype.ensureRunning = function (onStateChange, callback) {
+        var self = this;
+        function notify(msg) {
+            if (typeof onStateChange === "function") {
+                onStateChange(msg);
+            }
+        }
+
+        notify("Checking backend...");
+        this.ipcClient.checkHealth(function (err, data, transport) {
+            if (!err) {
+                /* External, Docker, remote, or already-running backend reachable: skip auto-launch. */
+                callback(null, { alreadyRunning: true, launched: false, transport: transport, health: data });
+                return;
+            }
+
+            if (!self.config.autoLaunch) {
+                callback(new Error("Backend offline (auto-launch disabled)"), { alreadyRunning: false, launched: false });
+                return;
+            }
+
+            if (!self.cp) {
+                callback(new Error("Backend offline (Node child_process unavailable)"), { alreadyRunning: false, launched: false });
+                return;
+            }
+
+            var entry = self.resolveLocalBackendEntry();
+            if (!entry) {
+                callback(new Error("Backend offline (local backend not found)"), { alreadyRunning: false, launched: false });
+                return;
+            }
+
+            if (self.starting) {
+                self.waitForHealth(15000, 700, function (waitErr, waitData, waitTransport) {
+                    callback(waitErr, { alreadyRunning: false, launched: false, transport: waitTransport, health: waitData });
+                });
+                return;
+            }
+
+            self.starting = true;
+            notify("Starting local backend...");
+
+            var args = [
+                "-m",
+                "uvicorn",
+                "app.main:app",
+                "--host",
+                String(self.config.backendHost),
+                "--port",
+                String(self.config.backendPort),
+                "--app-dir",
+                entry.backendDir
+            ];
+
+            var spawnOpts = {
+                cwd: self.config.projectRoot,
+                detached: true,
+                stdio: "ignore",
+                windowsHide: true
+            };
+
+            try {
+                var child = self.cp.spawn(entry.pythonBin, args, spawnOpts);
+                self.childProcess = child;
+                self.launchedByPanel = true;
+                if (child && typeof child.unref === "function") {
+                    child.unref();
+                }
+                if (child && typeof child.on === "function") {
+                    child.on("error", function () {
+                        self.starting = false;
+                        self.launchedByPanel = false;
+                        self.childProcess = null;
+                    });
+                    child.on("exit", function () {
+                        self.starting = false;
+                        self.childProcess = null;
+                    });
+                }
+            } catch (spawnErr) {
+                self.starting = false;
+                callback(new Error("Failed to launch backend: " + spawnErr.message), { alreadyRunning: false, launched: false });
+                return;
+            }
+
+            self.waitForHealth(20000, 700, function (waitErr, waitData, waitTransport) {
+                self.starting = false;
+                callback(waitErr, {
+                    alreadyRunning: false,
+                    launched: true,
+                    transport: waitTransport,
+                    health: waitData
+                });
+            });
+        });
+    };
+
+    BackendLauncher.prototype.stopLocalBackend = function (callback) {
+        var self = this;
+        var done = (typeof callback === "function") ? callback : function () {};
+
+        if (!this.childProcess || !this.childProcess.pid) {
+            this.launchedByPanel = false;
+            done(null, { stopped: false, reason: "No panel-owned backend process running" });
+            return;
+        }
+
+        var pid = this.childProcess.pid;
+        var isWin = this.proc && this.proc.platform === "win32";
+
+        try {
+            if (isWin && this.cp) {
+                var killer = this.cp.spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
+                    windowsHide: true,
+                    stdio: "ignore"
+                });
+                if (killer && typeof killer.on === "function") {
+                    killer.on("close", function () {
+                        self.childProcess = null;
+                        self.launchedByPanel = false;
+                        done(null, { stopped: true, pid: pid });
+                    });
+                    killer.on("error", function (err) {
+                        self.childProcess = null;
+                        self.launchedByPanel = false;
+                        done(err, { stopped: false, pid: pid });
+                    });
+                    return;
+                }
+            } else {
+                this.childProcess.kill("SIGTERM");
+            }
+            this.childProcess = null;
+            this.launchedByPanel = false;
+            done(null, { stopped: true, pid: pid });
+        } catch (err) {
+            this.childProcess = null;
+            this.launchedByPanel = false;
+            done(err, { stopped: false, pid: pid });
+        }
+    };
+
+    global.QwenBackendLauncher = BackendLauncher;
+})(window);
