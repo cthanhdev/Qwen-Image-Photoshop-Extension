@@ -394,6 +394,43 @@
         return false;
     }
 
+    function loadActiveLayerMaskAsSelection(doc) {
+        try {
+            if (!doc || !doc.activeLayer || !hasLayerMask(doc.activeLayer)) {
+                return false;
+            }
+            var desc = new ActionDescriptor();
+            var refSel = new ActionReference();
+            refSel.putProperty(cTID("Chnl"), cTID("fsel"));
+            desc.putReference(cTID("null"), refSel);
+            var refMask = new ActionReference();
+            refMask.putEnumerated(cTID("Chnl"), cTID("Chnl"), cTID("Msk "));
+            desc.putReference(cTID("T   "), refMask);
+            executeAction(cTID("setd"), desc, DialogModes.NO);
+            return hasActiveSelection(doc);
+        } catch (err) {
+            return false;
+        }
+    }
+
+    function getLayerMaskBoundsInt(doc) {
+        try {
+            if (!loadActiveLayerMaskAsSelection(doc)) {
+                return null;
+            }
+            var bounds = getSelectionBoundsInt(doc);
+            try {
+                doc.selection.deselect();
+            } catch (deselErr) {}
+            return bounds;
+        } catch (err) {
+            try {
+                doc.selection.deselect();
+            } catch (e2) {}
+            return null;
+        }
+    }
+
     function getDocumentContext() {
         try {
             if (!app.documents.length) {
@@ -405,16 +442,34 @@
                 var docH = Math.round(unitToPx(doc.height));
                 var hasSel = hasActiveSelection(doc);
                 var bounds = hasSel ? getSelectionBoundsInt(doc) : null;
+                var hasMask = false;
+                var maskSource = "none";
+
+                if (hasSel && bounds) {
+                    maskSource = "selection";
+                } else {
+                    hasMask = !!(doc.activeLayer && hasLayerMask(doc.activeLayer));
+                    if (hasMask) {
+                        var maskBounds = getLayerMaskBoundsInt(doc);
+                        if (maskBounds) {
+                            bounds = maskBounds;
+                            maskSource = "layer_mask";
+                        }
+                    }
+                }
+
                 var isEmpty = isDocumentEmptyCanvas(doc);
                 var hasTrans = hasDocumentTransparency(doc);
-                var isExpand = hasSel && bounds ? detectLayerMaskOrSelectionEmpty(doc, bounds) : false;
+                var isExpand = (maskSource === "selection" && bounds)
+                    ? detectLayerMaskOrSelectionEmpty(doc, bounds)
+                    : false;
 
                 var detectedMode = "global_edit";
                 if (isEmpty) {
                     detectedMode = "text_to_image";
                 } else if (isExpand) {
                     detectedMode = "generative_expand";
-                } else if (hasSel && bounds) {
+                } else if (bounds && (maskSource === "selection" || maskSource === "layer_mask")) {
                     detectedMode = "generative_fill";
                 }
 
@@ -433,7 +488,9 @@
                     docHeight: docH,
                     resolution: Number(doc.resolution),
                     activeLayerName: activeName,
-                    hasSelection: !!(hasSel && bounds),
+                    hasSelection: (maskSource === "selection" && !!bounds),
+                    hasLayerMask: hasMask,
+                    maskSource: maskSource,
                     selectionBounds: bounds,
                     hasEmptyCanvas: isEmpty,
                     hasTransparency: hasTrans,
@@ -467,8 +524,19 @@
 
                 var hasSel = hasActiveSelection(doc);
                 var selBounds = hasSel ? getSelectionBoundsInt(doc) : null;
+                var maskSource = "none";
+
+                if (hasSel && selBounds) {
+                    maskSource = "selection";
+                } else if (doc.activeLayer && loadActiveLayerMaskAsSelection(doc)) {
+                    selBounds = getSelectionBoundsInt(doc);
+                    if (selBounds) {
+                        maskSource = "layer_mask";
+                    }
+                }
+
                 var isExpand = false;
-                if (expandDetect && selBounds) {
+                if (expandDetect && maskSource === "selection" && selBounds) {
                     isExpand = detectLayerMaskOrSelectionEmpty(doc, selBounds);
                 }
 
@@ -541,10 +609,14 @@
                     }
                 }
 
-                /* Restore active document focus and selection. */
+                /* Restore active document focus and original selection state cleanly. */
                 app.activeDocument = doc;
-                if (selBounds) {
+                if (maskSource === "selection" && selBounds) {
                     loadStoredSelection(doc);
+                } else if (maskSource === "layer_mask") {
+                    try {
+                        doc.selection.deselect();
+                    } catch (deselRestoreErr) {}
                 }
 
                 return toJson({
@@ -552,6 +624,7 @@
                     workDir: new Folder(workDir).fsName,
                     bbox: bbox,
                     selectionBounds: selBounds || [0, 0, docW, docH],
+                    maskSource: maskSource,
                     cropWidth: cropW,
                     cropHeight: cropH,
                     docWidth: docW,
