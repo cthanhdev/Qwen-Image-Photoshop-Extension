@@ -78,3 +78,8 @@
   - Only crops exceeding the model's native `2K` tier trigger tiled ESRGAN upscaling (`needs_upscale=True`).
   - Emit a non-blocking `vram_warning` on the CEP panel whenever the chosen tier exceeds the profile's `vram_safety_max_dim`, and offer an opt-in `VRAM Safety Cap` toggle in Advanced settings.
 - **Rationale**: Preserves full model-native fidelity without silently throttling resolution on low-VRAM GPUs, while giving users explicit safety control against OOM errors when needed.
+
+## DEC-015: Dual Mask Conditioning for Arbitrary Photoshop Mask Shapes
+- **Status**: Accepted
+- **Decision**: For all masked editing modes (`generative_fill`, `generative_expand`, `multi_reference`) across both Stage 1 Draft and Stage 2 Final runs, generate exact-resolution `init_image` (32-bit RGBA) and `mask_image` (8-bit grayscale `L`, `255` = regenerate, `0` = keep untouched) via `prepare_inpaint_mask_and_init`. Pass them to `stable-diffusion.cpp` both as latent inpaint conditioning (`-i`, `--mask`, `--strength 1.0`, or `layout_lock_strength` when `strict_layout_lock=true`) and as a visual mask reference (`-r`) paired with explicit white/black prompt guidance.
+- **Rationale**: Ensures the model directly sees and composes inside arbitrary shapes (concave stars, interior donut holes, disjoint islands, feathered curves) instead of only relying on post-hoc zero-bleed alpha clipping.
