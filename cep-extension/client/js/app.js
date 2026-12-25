@@ -39,6 +39,28 @@
         cinematic: "styleChipCinematic",
         magic_vfx: "styleChipVfx"
     };
+    var ASSET_STYLE_PROMPTS = {
+        icon_3d: "clean 3D rendered game icon, centered single subject, smooth studio lighting, crisp silhouette, isolated object",
+        icon_flat: "clean modern flat vector UI icon, crisp bold shapes, minimal balanced palette, centered isolated object",
+        sticker: "die-cut glossy sticker illustration with clean smooth white outline border, centered isolated subject",
+        cosplay_prop: "detailed photorealistic cosplay prop item, crisp metallic and craft textures, studio lighting, centered isolated object",
+        vfx_overlay: "isolated glowing magic VFX energy overlay element, luminous particles and light trails, centered",
+        extract: "extract and isolate the main subject cleanly with crisp edges"
+    };
+    var ASSET_CHIP_IDS = {
+        icon_3d: "assetChipIcon",
+        icon_flat: "assetChipFlat",
+        sticker: "assetChipSticker",
+        cosplay_prop: "assetChipProp",
+        vfx_overlay: "assetChipVfx",
+        extract: "assetChipExtract"
+    };
+    var ASSET_BUCKETS = {
+        "0.5K": { "1:1": [512, 512], "3:4": [448, 576], "4:3": [576, 448], "16:9": [640, 384], "9:16": [384, 640] },
+        "1K": { "1:1": [1024, 1024], "3:4": [896, 1184], "4:3": [1184, 896], "16:9": [1376, 768], "9:16": [768, 1376] },
+        "1.5K": { "1:1": [1536, 1536], "3:4": [1344, 1792], "4:3": [1792, 1344], "16:9": [2048, 1152], "9:16": [1152, 2048] },
+        "2K": { "1:1": [2048, 2048], "3:4": [1792, 2400], "4:3": [2400, 1792], "16:9": [2752, 1536], "9:16": [1536, 2752] }
+    };
 
     var state = {
         cs: null,
@@ -47,13 +69,18 @@
         launcher: null,
         online: false,
         running: false,
+        activeTab: "edit",
         activeJobId: "",
         activeSessionId: "",
         docContext: null,
         lastExport: null,
         rgbaUserOverride: null,
         selectedStyle: "match",
+        assetStyle: "none",
         refs: [],
+        assetRefs: [],
+        lastDraftWasAsset: false,
+        lastDraftPreserveRgba: false,
         draftCandidates: [],
         selectedDraftIndex: -1,
         activeGroupName: "",
@@ -175,6 +202,10 @@
     }
 
     function getPrimaryActionLabel() {
+        if (state.activeTab === "asset") {
+            var rgbaOn = el("assetRgbaToggle") ? !!el("assetRgbaToggle").checked : true;
+            return rgbaOn ? "Generate Asset (RGBA)" : "Generate Asset";
+        }
         var mode = getActiveMode();
         var promptNode = el("promptInput");
         var trimmed = promptNode ? promptNode.value.replace(/^\s+|\s+$/g, "") : "";
@@ -182,6 +213,77 @@
             return "Remove Object";
         }
         return MODE_LABELS[mode] || "Generative Fill";
+    }
+
+    function selectAssetStyleChip(styleKey) {
+        if (state.assetStyle === styleKey) {
+            state.assetStyle = "none";
+        } else {
+            state.assetStyle = styleKey;
+        }
+        var key;
+        for (key in ASSET_CHIP_IDS) {
+            if (ASSET_CHIP_IDS.hasOwnProperty(key)) {
+                var btn = el(ASSET_CHIP_IDS[key]);
+                if (btn) {
+                    if (key === state.assetStyle) {
+                        addClass(btn, "active");
+                    } else {
+                        removeClass(btn, "active");
+                    }
+                }
+            }
+        }
+        if (state.assetStyle === "extract") {
+            var pNode = el("promptInput");
+            if (pNode && !pNode.value.replace(/^\s+|\s+$/g, "")) {
+                pNode.value = "extract the main subject cleanly";
+            }
+        }
+    }
+
+    function switchTab(tabName) {
+        state.activeTab = (tabName === "asset") ? "asset" : "edit";
+        var isAsset = (state.activeTab === "asset");
+        var editTabBtn = el("tabEditBtn");
+        var assetTabBtn = el("tabAssetBtn");
+        if (editTabBtn) {
+            if (isAsset) {
+                removeClass(editTabBtn, "active");
+                editTabBtn.setAttribute("aria-selected", "false");
+            } else {
+                addClass(editTabBtn, "active");
+                editTabBtn.setAttribute("aria-selected", "true");
+            }
+        }
+        if (assetTabBtn) {
+            if (isAsset) {
+                addClass(assetTabBtn, "active");
+                assetTabBtn.setAttribute("aria-selected", "true");
+            } else {
+                removeClass(assetTabBtn, "active");
+                assetTabBtn.setAttribute("aria-selected", "false");
+            }
+        }
+
+        if (isAsset) {
+            addClass(el("editControlsWrap"), "hidden");
+            removeClass(el("assetControlsWrap"), "hidden");
+            addClass(el("previewInputBtn"), "hidden");
+            addClass(el("inputPreviewSection"), "hidden");
+            addClass(el("refsAccordion"), "hidden");
+            el("promptInput").placeholder = "Describe icon, sticker, prop, or edit instruction for input image(s)...";
+        } else {
+            removeClass(el("editControlsWrap"), "hidden");
+            addClass(el("assetControlsWrap"), "hidden");
+            removeClass(el("previewInputBtn"), "hidden");
+            removeClass(el("refsAccordion"), "hidden");
+            el("promptInput").placeholder = "Leave empty to remove selected object, or describe what to fill...";
+        }
+
+        if (!state.running) {
+            setText("primaryActionBtn", getPrimaryActionLabel());
+        }
     }
 
     function setRunning(isRunning) {
@@ -621,6 +723,88 @@
         syncModeAndRgbaUi();
     }
 
+    function renderAssetRefTray() {
+        var tray = el("assetRefTray");
+        if (!tray) {
+            return;
+        }
+        setText("assetRefCount", String(state.assetRefs.length));
+        tray.innerHTML = "";
+
+        if (state.assetRefs.length === 0) {
+            var empty = document.createElement("span");
+            empty.className = "ref-empty";
+            empty.textContent = "Optional — leave empty for pure Text-to-Image";
+            tray.appendChild(empty);
+            return;
+        }
+
+        var i;
+        for (i = 0; i < state.assetRefs.length; i++) {
+            (function (idx) {
+                var item = state.assetRefs[idx];
+                var chip = document.createElement("span");
+                chip.className = "ref-chip";
+
+                var nameSpan = document.createElement("span");
+                nameSpan.className = "ref-chip-name";
+                nameSpan.textContent = item.name || ("Img " + String(idx + 1));
+                nameSpan.title = item.path;
+
+                var rm = document.createElement("span");
+                rm.className = "ref-chip-remove";
+                rm.textContent = "x";
+                rm.title = "Remove input image";
+                rm.onclick = function () {
+                    state.assetRefs.splice(idx, 1);
+                    renderAssetRefTray();
+                };
+
+                chip.appendChild(nameSpan);
+                chip.appendChild(rm);
+                tray.appendChild(chip);
+            })(i);
+        }
+    }
+
+    function addAssetLayerRef() {
+        if (state.assetRefs.length >= MAX_REFS) {
+            showError("Maximum " + String(MAX_REFS) + " input images allowed.");
+            return;
+        }
+        showError("");
+        var outPath = makeJobWorkDir("asset_refs") + "/layer_ref_" + String((new Date()).getTime()) + ".png";
+        var call = "$.global.QwenHost.exportActiveLayerAsRef(" + JSON.stringify(outPath) + ")";
+        evalHostJson(call, function (err, res) {
+            if (err || !res) {
+                showError(err ? err.message : "Failed to export active layer.");
+                return;
+            }
+            state.assetRefs.push({ name: res.name || "Layer", path: res.path });
+            renderAssetRefTray();
+        });
+    }
+
+    function addAssetFileRef() {
+        if (state.assetRefs.length >= MAX_REFS) {
+            showError("Maximum " + String(MAX_REFS) + " input images allowed.");
+            return;
+        }
+        showError("");
+        evalHostJson("$.global.QwenHost.browseImageFile()", function (err, res) {
+            if (err || !res || res.cancelled || !res.path) {
+                return;
+            }
+            state.assetRefs.push({ name: res.name || "File", path: res.path });
+            renderAssetRefTray();
+        });
+    }
+
+    function clearAssetRefs() {
+        state.assetRefs = [];
+        renderAssetRefTray();
+    }
+
     function selectDraftCard(idx) {
         state.selectedDraftIndex = idx;
         var i;
@@ -644,9 +828,17 @@
         var i;
         for (i = 0; i < 3; i++) {
             var card = el("draftCard" + String(i));
+            var wrap = el("draftThumbWrap" + String(i));
             var img = el("draftImg" + String(i));
             var seedEl = el("draftSeed" + String(i));
             removeClass(card, "selected");
+            if (wrap) {
+                if (state.lastDraftPreserveRgba) {
+                    addClass(wrap, "is-rgba");
+                } else {
+                    removeClass(wrap, "is-rgba");
+                }
+            }
             if (i < state.draftCandidates.length) {
                 var c = state.draftCandidates[i];
                 var previewSrc = c.preview_path || c.image_path || c.path || c.url || "";
@@ -838,6 +1030,11 @@
 
         var viewport = el("lightboxViewport");
         var zoomBtn = el("lightboxZoomBtn");
+        if (state.lightboxIsDraft && state.lastDraftPreserveRgba) {
+            addClass(viewport, "is-rgba");
+        } else {
+            removeClass(viewport, "is-rgba");
+        }
         if (state.lightboxZoomed) {
             addClass(viewport, "zoomed");
             if (zoomBtn) {
@@ -950,6 +1147,81 @@
         }
 
         var prompt = el("promptInput").value.replace(/^\s+|\s+$/g, "");
+        if (state.activeTab === "asset") {
+            if (!prompt) {
+                showError("Please describe the icon, sticker, or asset to generate.");
+                return;
+            }
+            showError("");
+            setRunning(true);
+            var assetAdv = collectAdvancedOptions();
+            var assetTier = el("assetTierSelect").value || "1K";
+            var assetAspect = el("assetAspectSelect").value || "1:1";
+            var bucketMap = ASSET_BUCKETS[assetTier] || ASSET_BUCKETS["1K"];
+            var dims = bucketMap[assetAspect] || [1024, 1024];
+            var assetPreserveRgba = !!el("assetRgbaToggle").checked;
+            var assetStyleSuffix = ASSET_STYLE_PROMPTS[state.assetStyle] || "";
+            var assetPrompt = assetStyleSuffix ? (prompt + ", " + assetStyleSuffix) : prompt;
+
+            var assetRefPaths = [];
+            var ai;
+            for (ai = 0; ai < state.assetRefs.length; ai++) {
+                assetRefPaths.push(state.assetRefs[ai].path);
+            }
+
+            var assetJobId = global.QwenGenerateId ? global.QwenGenerateId("asset") : ("asset_" + String((new Date()).getTime()));
+            state.activeJobId = assetJobId;
+            state.lastDraftWasAsset = true;
+            state.lastDraftPreserveRgba = assetPreserveRgba;
+            var assetShort = prompt.length > 24 ? (prompt.slice(0, 24) + "...") : prompt;
+            state.activeGroupName = "[Qwen Asset] " + assetShort;
+
+            var assetPayload = {
+                job_id: assetJobId,
+                mode: "create_asset",
+                prompt: assetPrompt,
+                doc_w: dims[0],
+                doc_h: dims[1],
+                width: dims[0],
+                height: dims[1],
+                padding_ratio: 0.0,
+                ref_images: assetRefPaths,
+                preserve_rgba: assetPreserveRgba,
+                model_preset: assetAdv.modelPreset,
+                upscaler_preset: assetAdv.upscalerPreset,
+                hardware_profile: assetAdv.hardwareProfile,
+                vram_safety_cap: isVramSafetyCapEnabled(),
+                draft_steps: assetAdv.draftSteps,
+                final_steps: assetAdv.finalSteps,
+                seed: assetAdv.seedLocked ? assetAdv.seed : -1
+            };
+
+            setProgressStage("Encode", 20, "Generating 3 asset drafts (" + String(dims[0]) + "x" + String(dims[1]) + " target)...");
+            startJobProgressPolling(assetJobId);
+
+            state.ipc.generateDrafts(assetPayload, {
+                jobId: assetJobId,
+                onProgress: function (prog) {
+                    if (prog) {
+                        setProgressStage(prog.stage || "Diffusion", prog.progress || 50, prog.message || "Generating asset drafts...");
+                    }
+                }
+            }, function (apiErr, res) {
+                stopProgressPolling();
+                setRunning(false);
+                if (apiErr || !res) {
+                    hideProgress();
+                    showError(apiErr ? apiErr.message : "Asset draft generation failed.");
+                    return;
+                }
+                setProgressStage("Decode", 100, "3 asset drafts ready");
+                var cands = res.candidates || res.drafts || [];
+                showDraftCandidates(res.session_id || assetJobId, cands);
+                setTimeout(hideProgress, 900);
+            });
+            return;
+        }
+
         var currentMode = getActiveMode();
         if (!prompt && currentMode === "text_to_image") {
             showError("Please enter a prompt for Text-to-Image mode.");
@@ -958,6 +1230,8 @@
 
         showError("");
         setRunning(true);
+        state.lastDraftWasAsset = false;
+        state.lastDraftPreserveRgba = (currentMode === "generative_expand") ? false : !!el("rgbaToggle").checked;
         setProgressStage("Export", 10, "Auto-capturing mask & full canvas...");
 
         var adv = collectAdvancedOptions();
@@ -1111,13 +1385,21 @@
             var nextVarNum = state.variationCount + 1;
             var varLabel = "Var " + String(nextVarNum) + " (s" + String(chosenSeed) + ")";
 
-            setProgressStage("Import", 92, "Inserting RGBA layer into Photoshop...");
+            setProgressStage("Import", 92, state.lastDraftWasAsset ? "Inserting centered RGBA asset..." : "Inserting RGBA layer into Photoshop...");
 
-            var importCall = "$.global.QwenHost.importFinalResult(" +
-                JSON.stringify(finalPath) + "," +
-                JSON.stringify(JSON.stringify(bbox)) + "," +
-                JSON.stringify(state.activeGroupName || "[Qwen AI] Result") + "," +
-                JSON.stringify(varLabel) + ")";
+            var importCall;
+            if (state.lastDraftWasAsset) {
+                importCall = "$.global.QwenHost.importTransparentAsset(" +
+                    JSON.stringify(finalPath) + "," +
+                    JSON.stringify(state.activeGroupName || "[Qwen Asset] Result") + "," +
+                    JSON.stringify(varLabel) + ")";
+            } else {
+                importCall = "$.global.QwenHost.importFinalResult(" +
+                    JSON.stringify(finalPath) + "," +
+                    JSON.stringify(JSON.stringify(bbox)) + "," +
+                    JSON.stringify(state.activeGroupName || "[Qwen AI] Result") + "," +
+                    JSON.stringify(varLabel) + ")";
+            }
 
             evalHostJson(importCall, function (impErr, impRes) {
                 setRunning(false);
@@ -1238,6 +1520,21 @@
     }
 
     function bindEvents() {
+        el("tabEditBtn").onclick = function () {
+            switchTab("edit");
+        };
+        el("tabAssetBtn").onclick = function () {
+            switchTab("asset");
+        };
+        el("assetAddFileBtn").onclick = addAssetFileRef;
+        el("assetAddLayerBtn").onclick = addAssetLayerRef;
+        el("assetClearRefsBtn").onclick = clearAssetRefs;
+        el("assetRgbaToggle").onchange = function () {
+            if (!state.running) {
+                setText("primaryActionBtn", getPrimaryActionLabel());
+            }
+        };
+
         el("previewInputBtn").onclick = handlePreviewInput;
         el("closeInputPreviewBtn").onclick = function () {
             addClass(el("inputPreviewSection"), "hidden");
@@ -1320,6 +1617,20 @@
             }
         }
 
+        var aKey;
+        for (aKey in ASSET_CHIP_IDS) {
+            if (ASSET_CHIP_IDS.hasOwnProperty(aKey)) {
+                (function (key) {
+                    var aBtn = el(ASSET_CHIP_IDS[key]);
+                    if (aBtn) {
+                        aBtn.onclick = function () {
+                            selectAssetStyleChip(key);
+                        };
+                    }
+                })(aKey);
+            }
+        }
+
         var sKey;
         for (sKey in STYLE_CHIP_IDS) {
             if (STYLE_CHIP_IDS.hasOwnProperty(sKey)) {
@@ -1385,6 +1696,7 @@
 
         bindEvents();
         renderRefTray();
+        renderAssetRefTray();
         refreshDocumentContext();
 
         setConnectionStatus("starting", "Connecting...");
