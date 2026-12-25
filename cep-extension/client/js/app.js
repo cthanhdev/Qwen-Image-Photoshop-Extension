@@ -184,7 +184,7 @@
         setText("statusText", displayLabel);
     }
 
-    function connectToBackend(clearErr) {
+    function connectToBackend(clearErr, onReady) {
         if (clearErr) {
             showError("");
         }
@@ -195,12 +195,38 @@
             if (err) {
                 setConnectionStatus("offline", "Connect");
                 setText("statusMessageFooter", err.message);
+                if (typeof onReady === "function") {
+                    onReady(false);
+                }
                 return;
             }
             var mode = (info && info.transport) ? info.transport : state.ipc.getTransport();
             updateTransportBadge(mode);
             setConnectionStatus("online", info && info.launched ? "Online (Local)" : "Online");
             var ver = (info && info.health && info.health.version) ? String(info.health.version) : "";
+            if (ver && ver < "0.2.0") {
+                setText("statusMessageFooter", "Old backend v" + ver + " — click Restart");
+            } else {
+                setText("statusMessageFooter", mode + (ver ? (" v" + ver) : ""));
+            }
+            fetchBackendMetadata();
+            if (typeof onReady === "function") {
+                onReady(true);
+            }
+        });
+    }
+
+    function checkBackendPassive() {
+        state.ipc.checkHealth(function (err, data, transport) {
+            if (err) {
+                setConnectionStatus("offline", "Connect");
+                setText("statusMessageFooter", "Offline — click Connect or Run");
+                return;
+            }
+            var mode = transport || state.ipc.getTransport();
+            updateTransportBadge(mode);
+            setConnectionStatus("online", "Online");
+            var ver = (data && data.version) ? String(data.version) : "";
             if (ver && ver < "0.2.0") {
                 setText("statusMessageFooter", "Old backend v" + ver + " — click Restart");
             } else {
@@ -353,11 +379,30 @@
         }
     }
 
-    function toFileUrl(filePath) {
+    function resolveHostFilePath(filePath) {
         if (!filePath) {
             return "";
         }
         var s = String(filePath);
+        var normalized = s.replace(/\\/g, "/");
+        var marker = "/runtime/jobs/";
+        var idx = normalized.toLowerCase().indexOf(marker);
+        if (idx >= 0 && state.config && state.config.workDir) {
+            var isWinHost = normalized.indexOf("/app/") === 0 && String(state.config.workDir).indexOf(":") > 0;
+            if (isWinHost) {
+                var tail = normalized.slice(idx + marker.length);
+                var base = String(state.config.workDir).replace(/\\/g, "/").replace(/\/+$/, "");
+                return base + "/" + tail;
+            }
+        }
+        return s;
+    }
+
+    function toFileUrl(filePath) {
+        if (!filePath) {
+            return "";
+        }
+        var s = resolveHostFilePath(filePath);
         if (s.indexOf("file://") === 0 || s.indexOf("data:") === 0 || s.indexOf("http://") === 0 || s.indexOf("https://") === 0) {
             return s;
         }
@@ -971,7 +1016,8 @@
             featherPx: featherPx,
             edgeBlend: el("edgeBlendSelect").value || "delta_lab",
             grainMatch: !!el("grainMatchToggle").checked,
-            lockOriginalAlpha: !!el("lockAlphaToggle").checked
+            lockOriginalAlpha: !!el("lockAlphaToggle").checked,
+            nativePromptBoost: el("nativePromptToggle") ? !!el("nativePromptToggle").checked : true
         };
     }
 
@@ -1194,7 +1240,13 @@
         }
 
         if (!state.online) {
-            showError("Backend is offline. Wait for startup or start local backend.");
+            connectToBackend(true, function (ok) {
+                if (ok) {
+                    handleGenerateDrafts();
+                } else {
+                    showError("Backend offline. Click Connect or start scripts/start_backend.bat (or Docker).");
+                }
+            });
             return;
         }
 
@@ -1245,6 +1297,7 @@
                 vram_safety_cap: isVramSafetyCapEnabled(),
                 draft_steps: assetAdv.draftSteps,
                 final_steps: assetAdv.finalSteps,
+                native_prompt_boost: assetAdv.nativePromptBoost,
                 seed: assetAdv.seedLocked ? assetAdv.seed : -1
             };
 
@@ -1344,6 +1397,7 @@
                     vram_safety_cap: isVramSafetyCapEnabled(),
                     draft_steps: adv.draftSteps,
                     final_steps: adv.finalSteps,
+                    native_prompt_boost: adv.nativePromptBoost,
                     padding_ratio: adv.paddingRatio,
                     seed: adv.seedLocked ? adv.seed : -1
                 };
@@ -1410,6 +1464,7 @@
             feather_px: adv.featherPx,
             grain_match: adv.grainMatch,
             final_steps: adv.finalSteps,
+            native_prompt_boost: adv.nativePromptBoost,
             upscaler_preset: adv.upscalerPreset,
             hardware_profile: adv.hardwareProfile,
             vram_safety_cap: isVramSafetyCapEnabled()
@@ -1432,7 +1487,7 @@
                 showError(apiErr ? apiErr.message : "Final render failed.");
                 return;
             }
-            var finalPath = res.output_path || res.final_path || res.png_path || "";
+            var finalPath = resolveHostFilePath(res.output_path || res.final_path || res.png_path || "");
             var bbox = res.anchor_bbox || res.bbox || (state.lastExport ? state.lastExport.bbox : [0, 0, 0, 0]);
             var nextVarNum = state.variationCount + 1;
             var varLabel = "Var " + String(nextVarNum) + " (s" + String(chosenSeed) + ")";
@@ -1753,7 +1808,7 @@
         renderAssetRefTray();
         refreshDocumentContext();
 
-        connectToBackend(false);
+        checkBackendPassive();
     }
 
     if (document.readyState === "loading") {
