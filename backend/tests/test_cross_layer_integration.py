@@ -449,7 +449,7 @@ def test_empty_prompt_auto_remove_and_no_double_padding(tmp_path: Path) -> None:
         assert plan["crop_w"] == 1700
         assert plan["crop_h"] == 1970
         assert plan["needs_upscale"] is False
-        assert "Remove any unwanted objects completely" in runner.calls[0]["prompt"]
+        assert "remove any unwanted objects completely" in runner.calls[0]["prompt"].lower()
 
         # Text-to-image still rejects empty prompts.
         t2i_res = client.post(

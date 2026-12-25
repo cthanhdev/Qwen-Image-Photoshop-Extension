@@ -106,3 +106,12 @@
   2. Add a clean 2-tab switcher (**`Edit / Fill`** | **`Create Asset`**) in the CEP panel with 6 asset presets (`3D Icon`, `Flat Icon`, `Sticker`, `Cosplay Prop`, `VFX Overlay`, `Extract Subject`), explicit inline Input Images tray (`+ File`, `+ Layer`, `Clear`), checkerboard previews in the 3-draft grid and Lightbox modal (`object-fit: contain` when RGBA), and kept the 2-stage 3-Draft -> Final HQ workflow.
   3. Add `QwenHost.importTransparentAsset(...)` in ExtendScript to insert mask-free 32-bit RGBA assets centered onto the active Photoshop document (inside a maskless `[Qwen Asset]` variation group) or open them directly as a new document when no document is open.
 - **Rationale**: Enables seamless icon, sticker, prop, VFX overlay, and subject-extraction workflows using Qwen-Image-2.1's native RGBA transparency without manual masking or separate background-removal models. Verified live on both Text-only (`74.6%` transparent) and Text+Image sticker extraction (`90.9%` transparent).
+
+## DEC-019: Segmented GPU Disk Streaming, On-Demand Backend Launch, Native Prompt Composer, and Docker Path Mapping
+- **Status**: Accepted
+- **Decision**:
+  1. Remove `--clip-on-cpu` on `ultra_low` and run `--mmap --params-backend disk --segmented-compute on` with `prefix_cache_type="q8_0"` so `Qwen3-VL` streams layer-by-layer on GPU instead of forcing an unsegmented CPU graph (`segment 1/1`) that exhausts host RAM alongside Photoshop.
+  2. Switch CEP panel startup to passive health-check only (`checkBackendPassive()`). Never auto-spawn the backend on panel open; launch strictly on user click (`Connect` or primary action button inside Photoshop) or manual external startup (`scripts/start_backend.bat` / Docker).
+  3. Add a zero-VRAM `native_prompt_boost` toggle (default ON) composing Qwen-Image-2.1-Turbo Work-Order prompts (positive constraints tuned for `cfg=1.0`, explicit `<image1>`/`<image2>` roles, official RGBA framing).
+  4. Fix Docker runtime packaging (`LD_LIBRARY_PATH=/app/bin/stable-diffusion.cpp`, `ENABLE_VRAM_SAFETY_CAP=false`) and add bidirectional Windows host ↔ Linux container path remapping for `runtime/jobs/`, `runtime/ipc/`, and `models/`.
+- **Rationale**: Prevents `qwen3vl segment 1/1 failed during workspace allocation` OOM errors on 16 GB RAM hosts running Photoshop, respects user control over backend lifecycle, maximizes Turbo prompt fidelity with zero VRAM tax, and makes the optional Docker backend interoperable with Windows Photoshop.

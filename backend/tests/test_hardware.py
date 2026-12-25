@@ -30,12 +30,14 @@ def test_resolve_profile_ultra_low_boundary_and_cpu() -> None:
         assert profile.draft_dim == 512
         assert "--diffusion-fa" in profile.sd_flags
         assert "--offload-to-cpu" in profile.sd_flags
-        assert "--clip-on-cpu" in profile.sd_flags
+        assert "--clip-on-cpu" not in profile.sd_flags
         assert "--vae-tiling" in profile.sd_flags
         assert "--mmap" in profile.sd_flags
         assert "--params-backend" in profile.sd_flags
         assert "disk" in profile.sd_flags
-        assert profile.clip_on_cpu is True
+        assert "--segmented-compute" in profile.sd_flags
+        assert "on" in profile.sd_flags
+        assert profile.clip_on_cpu is False
         assert profile.offload_to_cpu is True
         assert profile.diffusion_fa is True
         assert profile.vae_tiling is True

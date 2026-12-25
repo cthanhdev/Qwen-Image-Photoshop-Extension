@@ -622,50 +622,106 @@ def wrap_prompt_with_context(
     has_masked_hole_ref: bool = False,
     has_overview_ref: bool = False,
     extra_ref_count: int = 0,
+    native_prompt_boost: bool = True,
 ) -> str:
-    """Build the model prompt with explicit `<image1>`/`<image2>` roles and RGBA directive."""
+    """Build a Qwen-Image-2.1-Turbo Work-Order prompt with `<image1>`/`<image2>` roles and RGBA framing."""
     base = prompt.strip()
     use_hole_ref = bool(has_masked_hole_ref or has_mask_ref)
     parts: list[str] = []
 
     if mode == "create_asset":
         if extra_ref_count == 1 and "<image1>" not in base:
-            parts.append(f"Using <image1> as reference, {base}" if base else "Using <image1> as reference.")
-        elif extra_ref_count > 1 and "<image1>" not in base:
-            parts.append(
-                f"Using reference images <image1> through <image{extra_ref_count}>, {base}"
-                if base
-                else f"Combine reference images <image1> through <image{extra_ref_count}>."
-            )
-        elif base:
-            parts.append(base)
-    elif use_hole_ref:
-        if mode == "generative_expand":
-            if not base or is_remove_intent(base):
+            if native_prompt_boost:
                 parts.append(
-                    "Edit <image1> only: seamlessly extend the scene into the solid gray masked "
-                    "region, continuing the natural background, geometry, lighting, and perspective. "
-                    "Keep everything outside the gray region unchanged."
+                    f"Using <image1> as reference, {base}. Preserve key subject identity and "
+                    "visual fidelity, centered cleanly with crisp edges and balanced studio lighting."
+                    if base
+                    else "Using <image1> as reference, extract the main subject cleanly with crisp edges and balanced studio lighting."
                 )
             else:
                 parts.append(
-                    f"Edit <image1> only: seamlessly extend the scene into the solid gray masked "
-                    f"region with {base}. Match existing lighting, geometry, and perspective; "
-                    "keep everything outside the gray region unchanged."
+                    f"Using <image1> as reference, {base}"
+                    if base
+                    else "Using <image1> as reference."
                 )
+        elif extra_ref_count > 1 and "<image1>" not in base:
+            if native_prompt_boost:
+                parts.append(
+                    f"Using reference images <image1> through <image{extra_ref_count}>, {base}. "
+                    "Cohesively combine key details with crisp edges and balanced studio lighting."
+                    if base
+                    else f"Combine reference images <image1> through <image{extra_ref_count}> cleanly with crisp edges and balanced studio lighting."
+                )
+            else:
+                parts.append(
+                    f"Using reference images <image1> through <image{extra_ref_count}>, {base}"
+                    if base
+                    else f"Combine reference images <image1> through <image{extra_ref_count}>."
+                )
+        elif base:
+            if native_prompt_boost:
+                parts.append(
+                    f"{base}. Centered clean subject, crisp silhouette edges, balanced studio "
+                    "lighting, cohesive fine detail."
+                )
+            else:
+                parts.append(base)
+    elif use_hole_ref:
+        if mode == "generative_expand":
+            if not base or is_remove_intent(base):
+                if native_prompt_boost:
+                    parts.append(
+                        "Edit <image1> only: seamlessly extend the scene into the solid gray masked "
+                        "region, continuing the existing perspective, geometry, ambient lighting, "
+                        "palette, and lens bokeh naturally. Keep all original areas outside the gray "
+                        "region completely identical."
+                    )
+                else:
+                    parts.append(
+                        "Edit <image1> only: extend the scene into the solid gray masked region. "
+                        "Keep everything outside the gray region unchanged."
+                    )
+            else:
+                if native_prompt_boost:
+                    parts.append(
+                        f"Edit <image1> only: seamlessly extend the scene into the solid gray masked "
+                        f"region with {base}, continuing the existing perspective, geometry, ambient "
+                        "lighting, palette, and lens bokeh naturally. Keep all original areas outside "
+                        "the gray region completely identical."
+                    )
+                else:
+                    parts.append(
+                        f"Edit <image1> only: extend the scene into the solid gray masked region "
+                        f"with {base}. Keep everything outside the gray region unchanged."
+                    )
         elif not base or is_remove_intent(base):
-            parts.append(
-                "Edit <image1> only: fill the solid gray masked region cleanly with the natural "
-                "continuation of the surrounding background, matching the lighting, perspective, "
-                "colors, textures, and depth of field. Remove any unwanted objects completely "
-                "and keep everything outside the gray region unchanged."
-            )
+            if native_prompt_boost:
+                parts.append(
+                    "Edit <image1> only: remove any unwanted objects completely inside the solid "
+                    "gray masked region and seamlessly reconstruct the natural background behind it. "
+                    "Match the surrounding lighting direction, color temperature, perspective lines, "
+                    "surface texture, and camera depth-of-field bokeh cleanly with zero artifacts. "
+                    "Keep everything outside the gray region completely identical."
+                )
+            else:
+                parts.append(
+                    "Edit <image1> only: fill the solid gray masked region cleanly with the "
+                    "surrounding background. Remove any unwanted objects completely and keep "
+                    "everything outside the gray region unchanged."
+                )
         else:
-            parts.append(
-                f"Edit <image1> only: inside the solid gray masked region, {base}. Blend "
-                "seamlessly with the surrounding lighting, perspective, colors, and depth of "
-                "field; keep everything outside the gray region unchanged."
-            )
+            if native_prompt_boost:
+                parts.append(
+                    f"Edit <image1> only: inside the solid gray masked region, {base}. Match the "
+                    "surrounding lighting direction, shadows, color grading, perspective, surface "
+                    "texture, and camera depth of field so it blends seamlessly with zero visible "
+                    "seams. Keep everything outside the gray region completely identical."
+                )
+            else:
+                parts.append(
+                    f"Edit <image1> only: inside the solid gray masked region, {base}. Keep "
+                    "everything outside the gray region unchanged."
+                )
 
         if has_overview_ref:
             hint_clause = f" (target region is {spatial_hint})" if spatial_hint else ""
@@ -689,22 +745,41 @@ def wrap_prompt_with_context(
                     f"<image{last_idx}> naturally inside the edited region."
                 )
     else:
-        if mode == "generative_fill" and spatial_hint:
-            parts.append(
-                f"Edit only the masked region located in the {spatial_hint} of the full canvas; "
-                "match global lighting, perspective, and palette."
-            )
-        elif mode == "generative_expand" and spatial_hint:
-            parts.append(
-                f"Seamlessly extend the canvas beyond the existing image around {spatial_hint}; "
-                "preserve coherent geometry and lighting."
-            )
-        elif mode == "multi_reference" and spatial_hint:
-            parts.append(f"Use the reference images coherently around the {spatial_hint}.")
-        elif spatial_hint and mode != "text_to_image":
-            parts.append(f"Target region: {spatial_hint}.")
-        if base:
-            parts.append(base)
+        if mode == "global_edit":
+            if base:
+                if native_prompt_boost:
+                    parts.append(
+                        f"Edit <image1>: {base}. Preserve coherent geometry, natural lighting, "
+                        "realistic textures, and keep unrequested elements unchanged."
+                    )
+                else:
+                    parts.append(base)
+        elif mode == "text_to_image":
+            if base:
+                if native_prompt_boost:
+                    parts.append(
+                        f"{base}. Coherent composition, natural lighting, crisp fine textures, "
+                        "and balanced color grading."
+                    )
+                else:
+                    parts.append(base)
+        else:
+            if mode == "generative_fill" and spatial_hint:
+                parts.append(
+                    f"Edit only the masked region located in the {spatial_hint} of the full canvas; "
+                    "match global lighting, perspective, and palette."
+                )
+            elif mode == "generative_expand" and spatial_hint:
+                parts.append(
+                    f"Seamlessly extend the canvas beyond the existing image around {spatial_hint}; "
+                    "preserve coherent geometry and lighting."
+                )
+            elif mode == "multi_reference" and spatial_hint:
+                parts.append(f"Use the reference images coherently around the {spatial_hint}.")
+            elif spatial_hint:
+                parts.append(f"Target region: {spatial_hint}.")
+            if base:
+                parts.append(base)
 
     wrapped = " ".join(p for p in parts if p).strip()
 
