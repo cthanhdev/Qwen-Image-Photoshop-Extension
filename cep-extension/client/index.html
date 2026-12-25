@@ -29,7 +29,10 @@
           <span id="autoContextBadge" class="pill pill-auto">Auto: Mask + Full Canvas</span>
           <span id="modeBadge" class="pill pill-accent">Generative Fill</span>
         </div>
-        <button id="refreshCtxBtn" type="button" class="icon-btn" title="Refresh Mask &amp; Canvas Context">&#8635;</button>
+        <div class="inline-right">
+          <button id="previewInputBtn" type="button" class="btn-chip-sm btn-inspect" title="Capture and visually inspect exact Mask, Local Crop, and Full Overview">Check Input</button>
+          <button id="refreshCtxBtn" type="button" class="icon-btn" title="Refresh Mask &amp; Canvas Context">&#8635;</button>
+        </div>
       </div>
       <div class="card-row space-between sub-row">
         <span id="resolutionPlanBadge" class="plan-text">Ready &mdash; auto-reads mask on generate</span>
@@ -49,6 +52,38 @@
         </div>
       </div>
       <div id="vramWarningBanner" class="vram-warning hidden"></div>
+    </section>
+
+    <!-- Visual Check Input Preview Card (Mask + Local Crop + Full Overview) -->
+    <section id="inputPreviewSection" class="studio-card input-preview-card hidden">
+      <div class="card-row space-between section-head">
+        <div class="preview-title-wrap">
+          <span class="section-label">Captured Input Preview</span>
+          <span id="inputPreviewMeta" class="pill pill-muted">--</span>
+        </div>
+        <button id="closeInputPreviewBtn" type="button" class="icon-btn icon-btn-sm" title="Hide Input Preview">&times;</button>
+      </div>
+      <div class="input-preview-grid">
+        <div class="preview-tile">
+          <div class="preview-thumb-box thumb-checker">
+            <img id="previewCropImg" class="preview-thumb" alt="Local Crop" src="" />
+          </div>
+          <span id="previewCropLabel" class="preview-caption">Local Crop</span>
+        </div>
+        <div class="preview-tile">
+          <div class="preview-thumb-box thumb-black">
+            <img id="previewMaskImg" class="preview-thumb" alt="Mask Shape" src="" />
+          </div>
+          <span id="previewMaskLabel" class="preview-caption">Mask (White=Edit)</span>
+        </div>
+        <div class="preview-tile">
+          <div class="preview-thumb-box thumb-checker">
+            <img id="previewOverviewImg" class="preview-thumb" alt="Full Overview" src="" />
+            <span id="previewOverviewEmpty" class="preview-skipped hidden">Skipped<br />(&gt;=70%)</span>
+          </div>
+          <span id="previewOverviewLabel" class="preview-caption">Full Overview</span>
+        </div>
+      </div>
     </section>
 
     <!-- Cosplay & Photo Style Presets -->

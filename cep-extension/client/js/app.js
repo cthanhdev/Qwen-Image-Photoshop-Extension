@@ -204,10 +204,28 @@
         return "file://" + encodeURI(normalized) + "?t=" + String((new Date()).getTime());
     }
 
+    function getHostScriptPath() {
+        var root = (state.config && state.config.extensionRoot) ? String(state.config.extensionRoot) : "";
+        if (!root) {
+            return "";
+        }
+        return root.replace(/\\/g, "/").replace(/\/+$/, "") + "/host/main.jsx";
+    }
+
     function evalHostJson(scriptCall, callback) {
-        state.cs.evalScript(scriptCall, function (raw) {
-            if (!raw || raw === "EvalScript error.") {
-                callback(new Error("ExtendScript call failed"), null);
+        var hostPath = getHostScriptPath();
+        var loaderSnippet = hostPath
+            ? ("if(typeof $.global.QwenHost==='undefined'){$.evalFile(new File(" + JSON.stringify(hostPath) + "));}")
+            : "";
+        var wrappedScript = "(function(){try{" + loaderSnippet +
+            "return " + scriptCall +
+            ";}catch(e){return '{\"ok\":false,\"error\":\"ExtendScript: '+" +
+            "String(e).replace(/\\\\/g,'/').replace(/\"/g,'\\\\\"').replace(/[\\r\\n]+/g,' ')+" +
+            "' (line '+(e.line||'?')+')\"}';}})();";
+
+        state.cs.evalScript(wrappedScript, function (raw) {
+            if (!raw || raw.indexOf("EvalScript error") === 0) {
+                callback(new Error(raw || "ExtendScript call failed (no response from Photoshop)"), null);
                 return;
             }
             var parsed = null;
@@ -685,6 +703,78 @@
         };
     }
 
+    function renderInputPreview(expRes) {
+        var section = el("inputPreviewSection");
+        if (!section || !expRes) {
+            return;
+        }
+        var cropImg = el("previewCropImg");
+        var maskImg = el("previewMaskImg");
+        var ovImg = el("previewOverviewImg");
+        var ovEmpty = el("previewOverviewEmpty");
+        var meta = el("inputPreviewMeta");
+
+        cropImg.src = toFileUrl(expRes.localCropPath || "");
+        maskImg.src = toFileUrl(expRes.localMaskPath || "");
+
+        if (expRes.globalOverviewPath && !expRes.skipGlobalOverview) {
+            ovImg.src = toFileUrl(expRes.globalOverviewPath);
+            removeClass(ovImg, "hidden");
+            addClass(ovEmpty, "hidden");
+        } else {
+            ovImg.src = "";
+            addClass(ovImg, "hidden");
+            removeClass(ovEmpty, "hidden");
+        }
+
+        var srcLabel = "Full";
+        if (expRes.maskSource === "selection") {
+            srcLabel = "Selection";
+        } else if (expRes.maskSource === "layer_mask") {
+            srcLabel = "Layer Mask";
+        }
+        var bboxText = (expRes.bbox && expRes.bbox.length === 4)
+            ? ("[" + expRes.bbox.join(",") + "]")
+            : "";
+        if (meta) {
+            meta.textContent = srcLabel + " " + String(expRes.cropWidth) + "x" + String(expRes.cropHeight) + (bboxText ? (" " + bboxText) : "");
+        }
+        setText("previewCropLabel", "Crop " + String(expRes.cropWidth) + "x" + String(expRes.cropHeight));
+        setText("previewMaskLabel", srcLabel + " Mask");
+        setText("previewOverviewLabel", expRes.skipGlobalOverview ? "Overview (Skip)" : "Full Overview");
+        removeClass(section, "hidden");
+    }
+
+    function handlePreviewInput() {
+        if (state.running) {
+            return;
+        }
+        showError("");
+        var adv = collectAdvancedOptions();
+        setText("statusMessageFooter", "Capturing input preview...");
+
+        refreshDocumentContext(function () {
+            var mode = getActiveMode();
+            var workDir = makeJobWorkDir("preview");
+            var expandFlag = (mode === "generative_expand") ? "true" : "false";
+            var exportScript = "$.global.QwenHost.exportDualViewAssets(" +
+                JSON.stringify(workDir) + "," +
+                String(adv.paddingRatio) + "," +
+                expandFlag + ")";
+
+            evalHostJson(exportScript, function (expErr, expRes) {
+                if (expErr || !expRes) {
+                    setText("statusMessageFooter", "Preview failed");
+                    showError(expErr ? expErr.message : "Failed to capture input preview.");
+                    return;
+                }
+                state.lastExport = expRes;
+                renderInputPreview(expRes);
+                setText("statusMessageFooter", "Input preview captured");
+            });
+        });
+    }
+
     function handleGenerateDrafts() {
         if (state.running) {
             state.ipc.cancelJob(state.activeJobId, function () {
@@ -733,6 +823,9 @@
                 }
                 state.lastExport = expRes;
                 state.activeGroupName = sanitizeGroupName(prompt);
+                if (!hasClass(el("inputPreviewSection"), "hidden")) {
+                    renderInputPreview(expRes);
+                }
 
                 var refPaths = [];
                 var i;
@@ -985,6 +1078,10 @@
     }
 
     function bindEvents() {
+        el("previewInputBtn").onclick = handlePreviewInput;
+        el("closeInputPreviewBtn").onclick = function () {
+            addClass(el("inputPreviewSection"), "hidden");
+        };
         el("refreshCtxBtn").onclick = function () {
             refreshDocumentContext();
         };
