@@ -821,3 +821,129 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Check Input Inspector Button & Preview Card */
+.btn-inspect {
+  padding: 4px 8px;
+  margin-right: 5px;
+  border-radius: 999px;
+  border-color: rgba(56, 189, 248, 0.5);
+  background-color: rgba(14, 165, 233, 0.14);
+  color: #7dd3fc;
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.btn-inspect:hover {
+  background-color: rgba(14, 165, 233, 0.28);
+  border-color: rgba(125, 211, 252, 0.75);
+}
+
+.icon-btn-sm {
+  width: 20px;
+  height: 20px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+
+.input-preview-card {
+  padding: 8px 9px;
+}
+
+.preview-title-wrap {
+  display: -webkit-flex;
+  display: flex;
+  -webkit-align-items: center;
+  align-items: center;
+  min-width: 0;
+}
+
+.preview-title-wrap .section-label {
+  margin-right: 6px;
+  margin-bottom: 0;
+  white-space: nowrap;
+}
+
+.preview-title-wrap .pill {
+  max-width: 145px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.input-preview-grid {
+  display: -webkit-flex;
+  display: flex;
+  -webkit-justify-content: space-between;
+  justify-content: space-between;
+  margin-top: 6px;
+}
+
+.preview-tile {
+  width: 31.8%;
+  display: -webkit-flex;
+  display: flex;
+  -webkit-flex-direction: column;
+  flex-direction: column;
+  -webkit-align-items: center;
+  align-items: center;
+}
+
+.preview-thumb-box {
+  position: relative;
+  width: 100%;
+  padding-top: 100%;
+  border-radius: 8px;
+  border: 1px solid #3c4257;
+  overflow: hidden;
+}
+
+.thumb-checker {
+  background-color: #2a2e39;
+  background-image:
+    -webkit-linear-gradient(45deg, #1f222b 25%, transparent 25%),
+    -webkit-linear-gradient(-45deg, #1f222b 25%, transparent 25%),
+    -webkit-linear-gradient(45deg, transparent 75%, #1f222b 75%),
+    -webkit-linear-gradient(-45deg, transparent 75%, #1f222b 75%);
+  background-image:
+    linear-gradient(45deg, #1f222b 25%, transparent 25%),
+    linear-gradient(-45deg, #1f222b 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #1f222b 75%),
+    linear-gradient(-45deg, transparent 75%, #1f222b 75%);
+  background-size: 12px 12px;
+  background-position: 0 0, 0 6px, 6px -6px, -6px 0;
+}
+
+.thumb-black {
+  background-color: #000000;
+}
+
+.preview-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.preview-skipped {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 90%;
+  text-align: center;
+  font-size: 9px;
+  line-height: 1.25;
+  color: #9aa3b8;
+  -webkit-transform: translate(-50%, -50%);
+  transform: translate(-50%, -50%);
+}
+
+.preview-caption {
+  margin-top: 4px;
+  font-size: 9px;
+  color: #b8c0d4;
+  text-align: center;
+  white-space: nowrap;
+}
