@@ -183,13 +183,21 @@ def _build_profile(tier: Literal["ultra_low", "mid", "high"]) -> HardwareProfile
             max_render_dim=2048,
             vram_safety_max_dim=1024,
             draft_dim=512,
-            sd_flags=["--diffusion-fa", "--offload-to-cpu", "--clip-on-cpu", "--vae-tiling"],
+            sd_flags=[
+                "--diffusion-fa",
+                "--offload-to-cpu",
+                "--clip-on-cpu",
+                "--vae-tiling",
+                "--mmap",
+                "--params-backend",
+                "disk",
+            ],
             vae_on_cpu=False,
             clip_on_cpu=True,
             offload_to_cpu=True,
             diffusion_fa=True,
             vae_tiling=True,
-            prefix_cache_type="f16",
+            prefix_cache_type="q8_0",
         )
     if tier == "mid":
         return HardwareProfile(
@@ -198,7 +206,7 @@ def _build_profile(tier: Literal["ultra_low", "mid", "high"]) -> HardwareProfile
             max_render_dim=2048,
             vram_safety_max_dim=1536,
             draft_dim=512,
-            sd_flags=["--diffusion-fa", "--offload-to-cpu", "--vae-tiling"],
+            sd_flags=["--diffusion-fa", "--offload-to-cpu", "--vae-tiling", "--mmap"],
             vae_on_cpu=False,
             clip_on_cpu=False,
             offload_to_cpu=True,

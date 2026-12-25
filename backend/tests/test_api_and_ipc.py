@@ -366,3 +366,35 @@ def test_health_version_and_shutdown_endpoint(tmp_path: Path, monkeypatch: Any) 
         assert r_shutdown.status_code == 200
         assert r_shutdown.json()["ok"] is True
         assert called == [True]
+
+
+def test_generation_runtime_error_returns_structured_json_500(tmp_path: Path) -> None:
+    """Confirm `RuntimeError` from `sd-cli` returns JSON 500 with concise `[E]` detail."""
+
+    class FailingRunner(MockSDRunner):
+        def run_generation(self, *args: Any, **kwargs: Any) -> Path:
+            raise RuntimeError(
+                "stable-diffusion.cpp exited with code 1.\n"
+                "[I] loading tensors\n"
+                "[E] read tensor data failed: 'model.gguf' --- model_loader.cpp:1450\n"
+                "[E] LLM prompt encoding failed --- llm_conditioner.cpp:542\n"
+            )
+
+    settings = _make_settings(tmp_path)
+    app = create_app(settings=settings, runner=FailingRunner(), start_ipc=False)
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        res = client.post(
+            "/jobs/draft",
+            json={
+                "mode": "create_asset",
+                "prompt": "test icon",
+                "doc_w": 512,
+                "doc_h": 512,
+            },
+        )
+        assert res.status_code == 500
+        body = res.json()
+        detail = body["detail"]["detail"]
+        assert "read tensor data failed" in detail
+        assert "Low free RAM/virtual memory" in detail
