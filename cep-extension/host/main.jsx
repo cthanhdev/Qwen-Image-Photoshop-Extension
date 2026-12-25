@@ -294,14 +294,58 @@ if (typeof JSON !== "object") {
         }
     }
 
+    function restoreRgbChannels(doc) {
+        if (!doc) {
+            return;
+        }
+        try {
+            if (doc.componentChannels && doc.componentChannels.length > 0) {
+                doc.activeChannels = doc.componentChannels;
+                return;
+            }
+        } catch (err) {
+            /* Fall back to ActionManager composite channel selection below. */
+        }
+        try {
+            var desc = new ActionDescriptor();
+            var ref = new ActionReference();
+            ref.putEnumerated(cTID("Chnl"), cTID("Chnl"), cTID("RGB "));
+            desc.putReference(cTID("null"), ref);
+            executeAction(cTID("slct"), desc, DialogModes.NO);
+        } catch (amErr) {
+            /* Leave channels untouched if non-RGB fallback fails. */
+        }
+    }
+
     function storeCurrentSelection(doc) {
+        var prevLayer = null;
+        try {
+            prevLayer = doc.activeLayer;
+        } catch (prevErr) {
+            prevLayer = null;
+        }
         try {
             removeExistingChannel(doc, SELECTION_CHANNEL_NAME);
             var ch = doc.channels.add();
             ch.name = SELECTION_CHANNEL_NAME;
             doc.selection.store(ch, SelectionType.REPLACE);
+            try {
+                ch.visible = false;
+            } catch (visErr) {}
+            restoreRgbChannels(doc);
+            if (prevLayer) {
+                try {
+                    doc.activeLayer = prevLayer;
+                } catch (lyrErr) {}
+            }
             return true;
         } catch (err) {
+            restoreRgbChannels(doc);
+            if (prevLayer) {
+                try {
+                    doc.activeLayer = prevLayer;
+                } catch (lyrErr2) {}
+            }
             return false;
         }
     }
@@ -612,13 +656,20 @@ if (typeof JSON !== "object") {
         }
     }
 
-    function exportDualViewAssets(workDir, paddingRatio, expandDetect) {
+    function exportDualViewAssets(workDir, paddingRatio, expandDetect, keepChannel) {
         try {
             if (!app.documents.length) {
                 return errorJson("No active document");
             }
             return withPixelRulers(function () {
                 var doc = app.activeDocument;
+                var prevLayer = null;
+                try {
+                    prevLayer = doc.activeLayer;
+                } catch (prevErr) {
+                    prevLayer = null;
+                }
+                var shouldKeepChannel = (keepChannel !== false);
                 var docW = Math.round(unitToPx(doc.width));
                 var docH = Math.round(unitToPx(doc.height));
                 var pad = Number(paddingRatio);
@@ -629,122 +680,137 @@ if (typeof JSON !== "object") {
                     pad = 2.0;
                 }
 
-                ensureFolder(workDir);
-
-                var hasSel = hasActiveSelection(doc);
-                var selBounds = hasSel ? getSelectionBoundsInt(doc) : null;
-                var maskSource = "none";
-
-                if (hasSel && selBounds) {
-                    maskSource = "selection";
-                } else if (doc.activeLayer && loadActiveLayerMaskAsSelection(doc)) {
-                    selBounds = getSelectionBoundsInt(doc);
-                    if (selBounds) {
-                        maskSource = "layer_mask";
-                    }
-                }
-
-                var isExpand = false;
-                if (expandDetect && maskSource === "selection" && selBounds) {
-                    isExpand = detectLayerMaskOrSelectionEmpty(doc, selBounds);
-                }
-
-                if (selBounds) {
-                    storeCurrentSelection(doc);
-                }
-
-                var bbox;
-                if (selBounds) {
-                    var selW = selBounds[2] - selBounds[0];
-                    var selH = selBounds[3] - selBounds[1];
-                    var padX = Math.round(selW * pad);
-                    var padY = Math.round(selH * pad);
-                    var x1 = clampInt(selBounds[0] - padX, 0, docW);
-                    var y1 = clampInt(selBounds[1] - padY, 0, docH);
-                    var x2 = clampInt(selBounds[2] + padX, 0, docW);
-                    var y2 = clampInt(selBounds[3] + padY, 0, docH);
-                    bbox = [x1, y1, x2, y2];
-                } else {
-                    bbox = [0, 0, docW, docH];
-                }
-
-                var cropW = bbox[2] - bbox[0];
-                var cropH = bbox[3] - bbox[1];
-                var cropFile = new File(workDir + "/local_crop.png");
-                var maskFile = new File(workDir + "/local_mask.png");
-                var overviewFile = new File(workDir + "/global_overview.png");
-
-                var cropRes = exportMaskedRgbaCrop(doc, bbox, cropFile);
-                if (!cropRes.ok) {
-                    return errorJson("local_crop export failed: " + cropRes.error);
-                }
-
-                var maskDoc = null;
                 try {
+                    ensureFolder(workDir);
+
+                    var hasSel = hasActiveSelection(doc);
+                    var selBounds = hasSel ? getSelectionBoundsInt(doc) : null;
+                    var maskSource = "none";
+
+                    if (hasSel && selBounds) {
+                        maskSource = "selection";
+                    } else if (doc.activeLayer && loadActiveLayerMaskAsSelection(doc)) {
+                        selBounds = getSelectionBoundsInt(doc);
+                        if (selBounds) {
+                            maskSource = "layer_mask";
+                        }
+                    }
+
+                    var isExpand = false;
+                    if (expandDetect && maskSource === "selection" && selBounds) {
+                        isExpand = detectLayerMaskOrSelectionEmpty(doc, selBounds);
+                    }
+
                     if (selBounds) {
-                        maskDoc = makeBlackSelectionDoc(cropW, cropH, doc.resolution, doc, bbox);
+                        storeCurrentSelection(doc);
+                    }
+
+                    var bbox;
+                    if (selBounds) {
+                        var selW = selBounds[2] - selBounds[0];
+                        var selH = selBounds[3] - selBounds[1];
+                        var padX = Math.round(selW * pad);
+                        var padY = Math.round(selH * pad);
+                        var x1 = clampInt(selBounds[0] - padX, 0, docW);
+                        var y1 = clampInt(selBounds[1] - padY, 0, docH);
+                        var x2 = clampInt(selBounds[2] + padX, 0, docW);
+                        var y2 = clampInt(selBounds[3] + padY, 0, docH);
+                        bbox = [x1, y1, x2, y2];
                     } else {
-                        maskDoc = app.documents.add(
-                            cropW,
-                            cropH,
-                            doc.resolution,
-                            "__qwen_full_mask__",
-                            NewDocumentMode.RGB,
-                            DocumentFill.WHITE,
-                            1.0,
-                            BitsPerChannelType.EIGHT
-                        );
+                        bbox = [0, 0, docW, docH];
                     }
-                    app.activeDocument = maskDoc;
-                    savePngRgba(maskDoc, maskFile);
-                    maskDoc.close(SaveOptions.DONOTSAVECHANGES);
-                    maskDoc = null;
-                } catch (maskErr) {
-                    if (maskDoc) {
-                        try { maskDoc.close(SaveOptions.DONOTSAVECHANGES); } catch (me2) {}
+
+                    var cropW = bbox[2] - bbox[0];
+                    var cropH = bbox[3] - bbox[1];
+                    var cropFile = new File(workDir + "/local_crop.png");
+                    var maskFile = new File(workDir + "/local_mask.png");
+                    var overviewFile = new File(workDir + "/global_overview.png");
+
+                    var cropRes = exportMaskedRgbaCrop(doc, bbox, cropFile);
+                    if (!cropRes.ok) {
+                        return errorJson("local_crop export failed: " + cropRes.error);
                     }
-                    return errorJson("local_mask export failed: " + maskErr);
-                }
 
-                var selArea = selBounds ? ((selBounds[2] - selBounds[0]) * (selBounds[3] - selBounds[1])) : (docW * docH);
-                var docArea = Math.max(1, docW * docH);
-                var skipOverview = (!selBounds) || ((selArea / docArea) >= SKIP_OVERVIEW_RATIO);
-
-                var overviewPath = "";
-                if (!skipOverview) {
-                    var ovRes = exportGlobalOverview(doc, overviewFile, OVERVIEW_MAX_DIM);
-                    if (ovRes.ok) {
-                        overviewPath = overviewFile.fsName;
-                    }
-                }
-
-                /* Restore active document focus and original selection state cleanly. */
-                app.activeDocument = doc;
-                if (maskSource === "selection" && selBounds) {
-                    loadStoredSelection(doc);
-                } else if (maskSource === "layer_mask") {
+                    var maskDoc = null;
                     try {
-                        doc.selection.deselect();
-                    } catch (deselRestoreErr) {}
-                }
+                        if (selBounds) {
+                            maskDoc = makeBlackSelectionDoc(cropW, cropH, doc.resolution, doc, bbox);
+                        } else {
+                            maskDoc = app.documents.add(
+                                cropW,
+                                cropH,
+                                doc.resolution,
+                                "__qwen_full_mask__",
+                                NewDocumentMode.RGB,
+                                DocumentFill.WHITE,
+                                1.0,
+                                BitsPerChannelType.EIGHT
+                            );
+                        }
+                        app.activeDocument = maskDoc;
+                        savePngRgba(maskDoc, maskFile);
+                        maskDoc.close(SaveOptions.DONOTSAVECHANGES);
+                        maskDoc = null;
+                    } catch (maskErr) {
+                        if (maskDoc) {
+                            try { maskDoc.close(SaveOptions.DONOTSAVECHANGES); } catch (me2) {}
+                        }
+                        return errorJson("local_mask export failed: " + maskErr);
+                    }
 
-                return toJson({
-                    ok: true,
-                    workDir: new Folder(workDir).fsName,
-                    bbox: bbox,
-                    selectionBounds: selBounds || [0, 0, docW, docH],
-                    maskSource: maskSource,
-                    cropWidth: cropW,
-                    cropHeight: cropH,
-                    docWidth: docW,
-                    docHeight: docH,
-                    localCropPath: cropFile.fsName,
-                    localMaskPath: maskFile.fsName,
-                    globalOverviewPath: overviewPath,
-                    skipGlobalOverview: skipOverview,
-                    hasTransparency: hasDocumentTransparency(doc),
-                    isExpand: isExpand
-                });
+                    var selArea = selBounds ? ((selBounds[2] - selBounds[0]) * (selBounds[3] - selBounds[1])) : (docW * docH);
+                    var docArea = Math.max(1, docW * docH);
+                    var skipOverview = (!selBounds) || ((selArea / docArea) >= SKIP_OVERVIEW_RATIO);
+
+                    var overviewPath = "";
+                    if (!skipOverview) {
+                        var ovRes = exportGlobalOverview(doc, overviewFile, OVERVIEW_MAX_DIM);
+                        if (ovRes.ok) {
+                            overviewPath = overviewFile.fsName;
+                        }
+                    }
+
+                    /* Restore active document focus and original selection state cleanly. */
+                    app.activeDocument = doc;
+                    if (maskSource === "selection" && selBounds) {
+                        loadStoredSelection(doc);
+                    } else if (maskSource === "layer_mask") {
+                        try {
+                            doc.selection.deselect();
+                        } catch (deselRestoreErr) {}
+                    }
+
+                    return toJson({
+                        ok: true,
+                        workDir: new Folder(workDir).fsName,
+                        bbox: bbox,
+                        selectionBounds: selBounds || [0, 0, docW, docH],
+                        maskSource: maskSource,
+                        cropWidth: cropW,
+                        cropHeight: cropH,
+                        docWidth: docW,
+                        docHeight: docH,
+                        localCropPath: cropFile.fsName,
+                        localMaskPath: maskFile.fsName,
+                        globalOverviewPath: overviewPath,
+                        skipGlobalOverview: skipOverview,
+                        hasTransparency: hasDocumentTransparency(doc),
+                        isExpand: isExpand
+                    });
+                } finally {
+                    try {
+                        app.activeDocument = doc;
+                    } catch (docRestoreErr) {}
+                    if (!shouldKeepChannel) {
+                        removeExistingChannel(doc, SELECTION_CHANNEL_NAME);
+                    }
+                    restoreRgbChannels(doc);
+                    if (prevLayer) {
+                        try {
+                            doc.activeLayer = prevLayer;
+                        } catch (layerRestoreErr) {}
+                    }
+                }
             });
         } catch (err) {
             return errorJson("exportDualViewAssets failed: " + err);
@@ -843,6 +909,8 @@ if (typeof JSON !== "object") {
                     }
                 }
             }
+            removeExistingChannel(targetDoc, SELECTION_CHANNEL_NAME);
+            restoreRgbChannels(targetDoc);
 
             /* Open result PNG as RGBA document and preserve internal transparent margin offsets. */
             var srcDoc = app.open(imgFile);

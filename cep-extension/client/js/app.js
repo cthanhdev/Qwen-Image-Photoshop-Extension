@@ -108,19 +108,31 @@
 
     function setConnectionStatus(statusKey, labelText) {
         var dot = el("statusDot");
+        var textEl = el("statusText");
         removeClass(dot, "status-online");
         removeClass(dot, "status-starting");
         removeClass(dot, "status-offline");
         if (statusKey === "online") {
             addClass(dot, "status-online");
             state.online = true;
-        } else if (statusKey === "starting") {
+            if (dot) {
+                dot.title = String(labelText || "Online");
+            }
+            setText("statusText", "");
+            addClass(textEl, "hidden");
+            return;
+        }
+        if (statusKey === "starting") {
             addClass(dot, "status-starting");
             state.online = false;
         } else {
             addClass(dot, "status-offline");
             state.online = false;
         }
+        if (dot) {
+            dot.title = String(labelText || statusKey);
+        }
+        removeClass(textEl, "hidden");
         setText("statusText", labelText);
     }
 
@@ -760,7 +772,7 @@
             var exportScript = "$.global.QwenHost.exportDualViewAssets(" +
                 JSON.stringify(workDir) + "," +
                 String(adv.paddingRatio) + "," +
-                expandFlag + ")";
+                expandFlag + ",false)";
 
             evalHostJson(exportScript, function (expErr, expRes) {
                 if (expErr || !expRes) {
@@ -812,7 +824,7 @@
             var exportScript = "$.global.QwenHost.exportDualViewAssets(" +
                 JSON.stringify(workDir) + "," +
                 String(adv.paddingRatio) + "," +
-                expandFlag + ")";
+                expandFlag + ",false)";
 
             evalHostJson(exportScript, function (expErr, expRes) {
                 if (expErr || !expRes) {
