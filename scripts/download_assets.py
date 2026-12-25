@@ -89,7 +89,7 @@ ASSET_MANIFEST: List[AssetSpec] = [
         target_kind="models",
         filename="qwen_image_2.1_vae_bf16.safetensors",
         url=(
-            "https://huggingface.co/unsloth/Qwen-Image-2.1-Turbo-GGUF/"
+            "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/"
             "resolve/main/vae/qwen_image_2.1_vae_bf16.safetensors"
         ),
         description="Qwen-Image-2.1 VAE decoder/encoder (bf16 safetensors).",
