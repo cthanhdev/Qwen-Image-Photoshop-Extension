@@ -1,0 +1,346 @@
+"""Integration tests for FastAPI endpoints and atomic File-Queue IPC round-trips."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+import numpy as np
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from backend.app.config import AppSettings
+from backend.app.main import create_app
+from backend.app.presets import ModelPreset, UpscalerPreset
+from backend.app.sd_runner import GenerationRequest
+
+
+class MockSDRunner:
+    """Lightweight deterministic mock implementing the `SDRunner` contract."""
+
+    def __init__(self) -> None:
+        self.generation_calls: list[GenerationRequest] = []
+        self.upscale_calls: list[tuple[Path, Path, str]] = []
+        self.cancelled_jobs: list[str] = []
+        self.freed_count: int = 0
+
+    def build_cli_command(self, req: GenerationRequest, preset: ModelPreset, profile: Any) -> list[str]:
+        return ["mock-sd-cli", "--seed", str(req.seed), "--model", preset.id]
+
+    def build_upscale_command(
+        self, input_path: Path, output_path: Path, upscaler: UpscalerPreset, profile: Any
+    ) -> list[str]:
+        return ["mock-sd-cli", "--upscale-model", upscaler.id, "-i", str(input_path), "-o", str(output_path)]
+
+    def run_generation(
+        self,
+        job_id: str,
+        req: GenerationRequest,
+        preset: ModelPreset,
+        profile: Any,
+        on_progress: Any = None,
+    ) -> Path:
+        self.generation_calls.append(req)
+        req.output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # Deterministic synthetic RGBA image derived from seed so draft/final differ visibly by seed.
+        rng = np.random.default_rng(req.seed & 0xFFFFFFFF)
+        base_color = rng.integers(80, 220, size=(3,), dtype=np.uint8)
+        img = np.zeros((req.height, req.width, 4), dtype=np.uint8)
+        img[:, :, :3] = base_color
+        img[:, :, 3] = 255
+        if req.preserve_rgba:
+            # Leave an outer transparent ring to verify end-to-end RGBA preservation.
+            img[: max(2, req.height // 8), :, 3] = 0
+            img[-max(2, req.height // 8) :, :, 3] = 0
+            img[:, : max(2, req.width // 8), 3] = 0
+            img[:, -max(2, req.width // 8) :, 3] = 0
+            # Semi-transparent border strip inside.
+            pad_y = max(2, req.height // 8)
+            img[pad_y : pad_y + 4, :, 3] = 160
+
+        Image.fromarray(img, mode="RGBA").save(req.output_path, format="PNG")
+        if on_progress is not None:
+            on_progress(req.steps, req.steps, "Mock complete")
+        return req.output_path
+
+    def run_upscale(
+        self,
+        job_id: str,
+        input_path: Path,
+        output_path: Path,
+        upscaler: UpscalerPreset,
+        profile: Any,
+    ) -> Path:
+        self.upscale_calls.append((input_path, output_path, upscaler.id))
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with Image.open(input_path) as im:
+            up = im.resize((im.width * 2, im.height * 2), resample=Image.Resampling.BILINEAR)
+            up.save(output_path, format="PNG")
+        return output_path
+
+    def cancel(self, job_id: str) -> bool:
+        self.cancelled_jobs.append(job_id)
+        return True
+
+    def free_vram(self) -> bool:
+        self.freed_count += 1
+        return True
+
+
+def _make_settings(tmp_path: Path) -> AppSettings:
+    presets_dir = _REPO_ROOT / "backend" / "presets"
+    return AppSettings(
+        project_root=_REPO_ROOT,
+        backend_host="127.0.0.1",
+        backend_port=0,
+        models_dir=tmp_path / "models",
+        upscalers_dir=tmp_path / "upscalers",
+        sd_bin_dir=tmp_path / "bin",
+        sd_cli_bin="sd-cli",
+        sd_server_bin="sd-server",
+        ipc_dir=tmp_path / "ipc",
+        work_dir=tmp_path / "work",
+        presets_dir=presets_dir,
+        hardware_profile="ultra_low",
+        default_model_preset="qwen-image-2.1-turbo-q4km",
+        default_upscaler_preset="4x-nmkd-siax-200k",
+        sd_server_idle_unload_sec=60,
+    )
+
+
+def _create_crop_and_mask(tmp_path: Path, w: int, h: int, transparent: bool = False) -> tuple[Path, Path, Path]:
+    crop_path = tmp_path / "local_crop.png"
+    mask_path = tmp_path / "local_mask.png"
+    overview_path = tmp_path / "global_overview.png"
+
+    crop = np.full((h, w, 4), [120, 140, 160, 255], dtype=np.uint8)
+    if transparent:
+        crop[:16, :, 3] = 0
+    Image.fromarray(crop, mode="RGBA").save(crop_path, format="PNG")
+
+    mask = np.zeros((h, w), dtype=np.uint8)
+    margin_x = max(8, w // 6)
+    margin_y = max(8, h // 6)
+    mask[margin_y : h - margin_y, margin_x : w - margin_x] = 255
+    Image.fromarray(mask, mode="L").save(mask_path, format="PNG")
+
+    overview = np.full((512, 768, 4), [90, 120, 150, 255], dtype=np.uint8)
+    Image.fromarray(overview, mode="RGBA").save(overview_path, format="PNG")
+
+    return crop_path, mask_path, overview_path
+
+
+def test_http_endpoints_full_two_stage_workflow(tmp_path: Path) -> None:
+    """Exercise health, status, presets, plan, 3-candidate draft, final HQ + zero-bleed, and vram."""
+    settings = _make_settings(tmp_path)
+    runner = MockSDRunner()
+    app = create_app(settings=settings, runner=runner, start_ipc=False)
+
+    crop_path, mask_path, overview_path = _create_crop_and_mask(
+        tmp_path, w=640, h=480, transparent=True
+    )
+
+    with TestClient(app) as client:
+        r_health = client.get("/health")
+        assert r_health.status_code == 200
+        assert r_health.json()["status"] == "ok"
+
+        r_status = client.get("/status")
+        assert r_status.status_code == 200
+        assert r_status.json()["profile"]["name"] == "ultra_low"
+
+        r_presets = client.get("/presets")
+        assert r_presets.status_code == 200
+        model_ids = [m["id"] for m in r_presets.json()["models"]]
+        assert "qwen-image-2.1-turbo-q4km" in model_ids
+
+        r_plan = client.post(
+            "/plan",
+            json={
+                "mode": "generative_fill",
+                "doc_w": 2000,
+                "doc_h": 1500,
+                "mask_w": 640,
+                "mask_h": 480,
+                "bbox": {"x1": 100, "y1": 200, "x2": 740, "y2": 680},
+                "local_crop_path": str(crop_path),
+            },
+        )
+        assert r_plan.status_code == 200
+        plan_body = r_plan.json()
+        assert plan_body["has_transparency"] is True
+        assert plan_body["preserve_rgba"] is True
+        assert plan_body["spatial_hint"] != ""
+
+        r_draft = client.post(
+            "/jobs/draft",
+            json={
+                "mode": "generative_fill",
+                "prompt": "a glass lantern",
+                "doc_w": 2000,
+                "doc_h": 1500,
+                "bbox": {"x1": 100, "y1": 200, "x2": 740, "y2": 680},
+                "local_crop_path": str(crop_path),
+                "local_mask_path": str(mask_path),
+                "global_overview_path": str(overview_path),
+                "num_candidates": 3,
+            },
+        )
+        assert r_draft.status_code == 200
+        draft = r_draft.json()
+        assert len(draft["candidates"]) == 3
+        seeds = [c["seed"] for c in draft["candidates"]]
+        assert len(set(seeds)) == 3
+        assert Path(draft["session_path"]).is_file()
+        assert draft["preserve_rgba"] is True
+        assert len(runner.generation_calls) == 3
+        assert all(call.is_draft is True for call in runner.generation_calls)
+
+        chosen_seed = seeds[1]
+        r_final = client.post(
+            "/jobs/final",
+            json={
+                "session_id": draft["session_id"],
+                "seed": chosen_seed,
+                "edge_blend": True,
+                "feather_px": 4,
+                "grain_match": True,
+            },
+        )
+        assert r_final.status_code == 200
+        final = r_final.json()
+        assert final["seed"] == chosen_seed
+        assert final["anchor_bbox"] == [100, 200, 740, 680]
+        assert final["width"] == 640
+        assert final["height"] == 480
+        assert final["composite_applied"] is True
+        assert Path(final["output_path"]).is_file()
+
+        # Verify strict zero-bleed on final PNG outside the mask.
+        final_arr = np.array(Image.open(final["output_path"]).convert("RGBA"))
+        mask_arr = np.array(Image.open(mask_path).convert("L"))
+        assert int(np.count_nonzero(final_arr[mask_arr == 0, 3])) == 0
+
+        r_job = client.get(f"/jobs/{final['job_id']}")
+        assert r_job.status_code == 200
+        assert r_job.json()["status"] == "completed"
+
+        r_cancel = client.post(f"/jobs/{final['job_id']}/cancel")
+        assert r_cancel.status_code == 200
+        assert final["job_id"] in runner.cancelled_jobs
+
+        r_free = client.post("/vram/free")
+        assert r_free.status_code == 200
+        assert r_free.json()["freed"] is True
+        assert runner.freed_count == 1
+
+
+def test_zone3_triggers_alpha_safe_upscale(tmp_path: Path) -> None:
+    """Verify oversized masks (> ultra_low 1024px cap) invoke `run_upscale` and restore exact size."""
+    settings = _make_settings(tmp_path)
+    runner = MockSDRunner()
+    app = create_app(settings=settings, runner=runner, start_ipc=False)
+
+    crop_path, mask_path, overview_path = _create_crop_and_mask(
+        tmp_path, w=1280, h=960, transparent=True
+    )
+
+    with TestClient(app) as client:
+        r_draft = client.post(
+            "/jobs/draft",
+            json={
+                "mode": "generative_fill",
+                "prompt": "detailed botanical illustration",
+                "doc_w": 3000,
+                "doc_h": 2000,
+                "bbox": {"x1": 200, "y1": 150, "x2": 1480, "y2": 1110},
+                "local_crop_path": str(crop_path),
+                "local_mask_path": str(mask_path),
+                "global_overview_path": str(overview_path),
+                "num_candidates": 1,
+            },
+        )
+        assert r_draft.status_code == 200
+        draft = r_draft.json()
+        assert draft["plan"]["zone"] == "zone3_cap_and_upscale"
+        assert draft["plan"]["needs_upscale"] is True
+
+        r_final = client.post(
+            "/jobs/final",
+            json={
+                "session_id": draft["session_id"],
+                "seed": draft["candidates"][0]["seed"],
+                "strict_layout_lock": True,
+            },
+        )
+        assert r_final.status_code == 200
+        final = r_final.json()
+        assert final["upscaled"] is True
+        assert len(runner.upscale_calls) == 1
+        assert final["width"] == 1280
+        assert final["height"] == 960
+        assert runner.generation_calls[-1].init_image is not None
+
+
+def test_file_queue_ipc_atomic_round_trip(tmp_path: Path) -> None:
+    """Confirm File-Queue IPC handles requests atomically and writes progress + responses."""
+    settings = _make_settings(tmp_path)
+    runner = MockSDRunner()
+    app = create_app(settings=settings, runner=runner, start_ipc=False)
+    watcher = app.state.ipc_watcher
+    watcher.ensure_dirs()
+
+    req_dir = settings.ipc_dir / "requests"
+    resp_dir = settings.ipc_dir / "responses"
+    prog_dir = settings.ipc_dir / "progress"
+
+    # Drop a health request and a plan request.
+    (req_dir / "req-health.json").write_text(
+        json.dumps({"id": "req-health", "action": "health", "payload": {}}),
+        encoding="utf-8",
+    )
+    (req_dir / "req-draft.json").write_text(
+        json.dumps(
+            {
+                "id": "req-draft",
+                "action": "draft",
+                "payload": {
+                    "mode": "text_to_image",
+                    "prompt": "minimalist ceramic lamp",
+                    "doc_w": 768,
+                    "doc_h": 768,
+                    "num_candidates": 2,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Hidden temp file must be ignored by watcher.
+    (req_dir / ".pending.json").write_text("{not-json", encoding="utf-8")
+
+    count = watcher.process_once()
+    assert count == 2
+    assert not (req_dir / "req-health.json").exists()
+    assert not (req_dir / "req-draft.json").exists()
+    assert (req_dir / ".pending.json").exists()
+
+    health_resp = json.loads((resp_dir / "req-health.json").read_text(encoding="utf-8"))
+    assert health_resp["ok"] is True
+    assert health_resp["data"]["status"] == "ok"
+
+    draft_resp = json.loads((resp_dir / "req-draft.json").read_text(encoding="utf-8"))
+    assert draft_resp["ok"] is True
+    job_id = draft_resp["data"]["job_id"]
+    assert len(draft_resp["data"]["candidates"]) == 2
+
+    progress_file = prog_dir / f"{job_id}.json"
+    assert progress_file.is_file()
+    progress_data = json.loads(progress_file.read_text(encoding="utf-8"))
+    assert progress_data["status"] == "completed"
