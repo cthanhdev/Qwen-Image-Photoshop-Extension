@@ -5,20 +5,22 @@
 
 ## Current State
 
-- Architecture, technical constraints, 3-zone adaptive resolution/upscaling, 2-stage Draft→Seed-Locked Final HQ workflow, Dual-View Context + 5-Layer Zero-Bleed Compositing, End-to-End 32-bit RGBA Transparency Preservation, and Native Portable + Optional Docker packaging fully defined (`DEC-004` through `DEC-013`).
-- Ready to begin Phase 1 implementation (Backend core + `stable-diffusion.cpp` integration + `.env.example`).
+- End-to-end implementation complete across backend core, Dual-View RGBA zero-bleed pipeline, FastAPI + File-Queue IPC, ES5 CEP extension (CC 2015–2025+), portable Windows scripts, optional Docker stack, and README documentation.
+- Cross-layer contract alignment fixes (schemas, REST-style File-IPC routes, CEP `anchor_bbox`, canonical model/upscaler asset filenames, Docker Compose volume resolution, and `.gitignore`) verified via full automated suites.
+- Ready for user runtime asset download (`stable-diffusion.cpp` binaries + `Qwen-Image-2.1-Turbo` GGUF + ESRGAN upscalers) and live Photoshop testing.
 
 ## Completed Milestones
 
 - [x] Established universal `AGENTS.md` with strict zero-hardcode/portability rules and workflow guardrails.
 - [x] Initialized `.agents/memory/` (`project-overview.md`, `decisions.md`, `progress.md`) and baseline `.gitignore`.
-- [x] Completed full architectural discovery & design interview covering CEP compatibility (CC 2015–2025+), offline/firewall resilience, 4 GB–24 GB+ VRAM hardware profiles, 5 unified AI modes, Python Local Backend, and open Model Preset architecture.
-- [x] Researched Qwen-Image-2.1-Turbo native resolution constraints (multiple of 32, 512px floor, 2048px/2752px max) and `stable-diffusion.cpp` native tiled ESRGAN upscaling; finalized 3-zone Hardware-Aware resizing + 2-stage 3-Draft Preview → Seed-Locked Final HQ Re-render workflow.
-- [x] Designed Dual-View Context pipeline (Full-Canvas Overview + Local Masked Crop via `stable-diffusion.cpp` multi-reference `-r` + `f16` prefix cache), 5-Layer Zero-Bleed compositing (integer coordinates, strict inward feather, Delta-LAB exterior-ring color calibration, grain match), and End-to-End 32-bit RGBA transparency preservation (native Qwen-Image-2.1 RGBA + alpha-safe ESRGAN upscaling).
-- [x] Evaluated Docker vs. Native Windows packaging; finalized Native Windows Portable (auto-launched by CEP Panel) as primary runtime plus optional `docker/` support for high-RAM/LAN GPU servers.
+- [x] Completed full architectural discovery & design interview (`DEC-004` through `DEC-013`).
+- [x] Implemented and merged **PR #1** (`feat/backend-core`): `.env.example`, config, hardware profiler, 3-zone planner, model/upscaler presets, `SDRunner`, and 23 unit tests.
+- [x] Implemented and merged **PR #3** (`feat/cep-extension`): strict ES5 CEP panel (CSXS 6.0+), dual HTTP + File-Queue IPC client, silent backend auto-launcher, ExtendScript Dual-View RGBA host, and static validator.
+- [x] Implemented and merged **PR #4** (`feat/packaging-and-docs`): Native Windows Portable setup script, offline CEP sideload installer, optional asset downloader, manual launcher, optional Docker stack, README, and packaging validator.
+- [x] Implemented and merged **PR #5** (`feat/image-pipeline-and-api`, re-opened from closed stacked PR #2): Dual-View RGBA zero-bleed pipeline, Pydantic v2 schemas, atomic File-Queue IPC watcher, FastAPI service, and pipeline/API/IPC tests.
+- [x] Integrated cross-layer contract alignment, canonical asset filename parity, `.gitignore` runtime ignores, and cross-layer integration tests.
 
 ## Next Steps
 
-- [ ] Phase 1: Scaffold `backend/`, `.env.example`, portable setup script, Qwen-Image-2.1-Turbo & ESRGAN upscaler presets, hardware profiler, 3-zone resolution planner, and `stable-diffusion.cpp` runner; validate end-to-end performance on Low-VRAM profile.
-- [ ] Phase 2: Implement Dual-View crop + 5-layer zero-bleed compositing pipeline and ES5 CEP Extension (`cep-extension/`) with backend auto-launch, 3-Draft preview cards, Seed-Locked Final HQ trigger, HTTP + File-IPC fallback, and 1-click Windows sideload installer.
-- [ ] Phase 3: Complete all 5 AI modes (including Generative Expand, Global Edit, Multi-Reference, Text-to-Image), Advanced Drawer controls, optional `docker/` files, and documentation.
+- [ ] Download or place `stable-diffusion.cpp` binaries, `Qwen-Image-2.1-Turbo` GGUF weights, Qwen3-VL LLM/mmproj/VAE, and ESRGAN upscalers using `scripts/download_assets.py`.
+- [ ] Run end-to-end benchmark on live Photoshop document with a real GPU model inference pass to tune default padding/feather/step settings.

@@ -27,3 +27,16 @@ logs/
 tmp/
 temp/
 .cache/
+
+# Python Environments & Bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Untracked Local Extension Config & Runtime Assets
+cep-extension/cep-config.json
+models/
+bin/
+runtime/

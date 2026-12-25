@@ -757,7 +757,7 @@
                 return;
             }
             var finalPath = res.output_path || res.final_path || res.png_path || "";
-            var bbox = res.bbox || (state.lastExport ? state.lastExport.bbox : [0, 0, 0, 0]);
+            var bbox = res.anchor_bbox || res.bbox || (state.lastExport ? state.lastExport.bbox : [0, 0, 0, 0]);
             var nextVarNum = state.variationCount + 1;
             var varLabel = "Var " + String(nextVarNum) + " (s" + String(chosenSeed) + ")";
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 AIMode = Literal[
     "generative_fill",
@@ -30,6 +30,18 @@ class BBox(BaseModel):
     y1: int = Field(ge=0)
     x2: int = Field(gt=0)
     y2: int = Field(gt=0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_sequence(cls, value: Any) -> Any:
+        if isinstance(value, (list, tuple)) and len(value) == 4:
+            return {
+                "x1": int(value[0]),
+                "y1": int(value[1]),
+                "x2": int(value[2]),
+                "y2": int(value[3]),
+            }
+        return value
 
     @field_validator("x2")
     @classmethod
@@ -93,6 +105,8 @@ class PresetsResponse(BaseModel):
 class PlanRequest(BaseModel):
     """Request for `POST /plan` computing the 3-zone resolution plan and context hints."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     mode: AIMode = "generative_fill"
     doc_w: int = Field(gt=0)
     doc_h: int = Field(gt=0)
@@ -100,8 +114,17 @@ class PlanRequest(BaseModel):
     mask_h: int = Field(gt=0)
     bbox: BBox | None = None
     local_crop_path: str | None = None
-    base_padding_ratio: float = Field(default=0.35, ge=0.0, le=2.0)
-    model_preset_id: str | None = None
+    base_padding_ratio: float = Field(
+        default=0.35,
+        ge=0.0,
+        le=2.0,
+        validation_alias=AliasChoices("base_padding_ratio", "padding_ratio"),
+    )
+    hardware_profile: str | None = None
+    model_preset_id: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("model_preset_id", "model_preset"),
+    )
     final_steps: int | None = Field(default=None, ge=1, le=100)
     draft_steps: int | None = Field(default=None, ge=1, le=50)
     preserve_rgba: bool | None = None
@@ -121,6 +144,9 @@ class PlanResponse(BaseModel):
 class DraftRequest(BaseModel):
     """Request for `POST /jobs/draft` generating fast preview candidates with saved seeds."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
+    job_id: str | None = None
     mode: AIMode = "generative_fill"
     prompt: str = Field(min_length=1)
     doc_w: int = Field(gt=0)
@@ -129,17 +155,39 @@ class DraftRequest(BaseModel):
     local_crop_path: str | None = None
     local_mask_path: str | None = None
     global_overview_path: str | None = None
-    ref_image_paths: list[str] = Field(default_factory=list)
+    ref_image_paths: list[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("ref_image_paths", "ref_images"),
+    )
     num_candidates: int = Field(default=3, ge=1, le=6)
+    seed: int | None = None
     seeds: list[int] | None = None
-    base_padding_ratio: float = Field(default=0.35, ge=0.0, le=2.0)
-    model_preset_id: str | None = None
-    upscaler_preset_id: str | None = None
+    base_padding_ratio: float = Field(
+        default=0.35,
+        ge=0.0,
+        le=2.0,
+        validation_alias=AliasChoices("base_padding_ratio", "padding_ratio"),
+    )
+    hardware_profile: str | None = None
+    model_preset_id: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("model_preset_id", "model_preset"),
+    )
+    upscaler_preset_id: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("upscaler_preset_id", "upscaler_preset"),
+    )
     preserve_rgba: bool | None = None
     draft_steps: int | None = Field(default=None, ge=1, le=50)
     final_steps: int | None = Field(default=None, ge=1, le=100)
     width: int | None = Field(default=None, gt=0)
     height: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def _derive_seeds_from_base(self) -> "DraftRequest":
+        if self.seeds is None and self.seed is not None and self.seed >= 0:
+            self.seeds = [self.seed + i for i in range(self.num_candidates)]
+        return self
 
 
 class DraftCandidate(BaseModel):
@@ -170,21 +218,40 @@ class DraftResponse(BaseModel):
 class FinalRequest(BaseModel):
     """Request for `POST /jobs/final` performing seed-locked full-quality synthesis."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
+    job_id: str | None = None
     session_id: str = Field(min_length=1)
     seed: int
     strict_layout_lock: bool = False
     layout_lock_strength: float = Field(default=0.55, ge=0.05, le=1.0)
     lock_original_alpha: bool = False
-    edge_blend: bool = True
+    edge_blend: bool | Literal["delta_lab", "color_match", "feather", "none"] = True
     feather_px: int = Field(default=4, ge=0, le=128)
     grain_match: bool = False
     grain_strength: float = Field(default=0.6, ge=0.0, le=2.0)
     color_match_strength: float = Field(default=1.0, ge=0.0, le=2.0)
     ring_px: int = Field(default=12, ge=1, le=128)
-    upscaler_preset_id: str | None = None
+    hardware_profile: str | None = None
+    upscaler_preset_id: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("upscaler_preset_id", "upscaler_preset"),
+    )
     final_steps: int | None = Field(default=None, ge=1, le=100)
     prompt_override: str | None = None
     preserve_rgba_override: bool | None = None
+
+    @property
+    def effective_edge_blend(self) -> bool:
+        if isinstance(self.edge_blend, bool):
+            return self.edge_blend
+        return self.edge_blend != "none"
+
+    @property
+    def effective_color_match_strength(self) -> float:
+        if self.edge_blend in (False, "none", "feather"):
+            return 0.0
+        return float(self.color_match_strength)
 
 
 class FinalResponse(BaseModel):
@@ -211,6 +278,8 @@ class JobStatusResponse(BaseModel):
     session_id: str | None = None
     kind: Literal["draft", "final"] = "draft"
     status: JobState
+    stage: str = "Queued"
+    progress: int = Field(default=0, ge=0, le=100)
     step: int = 0
     total_steps: int = 0
     message: str = ""

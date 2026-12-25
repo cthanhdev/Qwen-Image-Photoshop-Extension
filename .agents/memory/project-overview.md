@@ -6,7 +6,7 @@
 ## Identity
 
 - **Project Name**: `Qwen-Image-Photoshop-Extension`
-- **Status**: Architecture & design finalized; ready for Phase 1 implementation
+- **Status**: End-to-end implementation merged and verified; ready for asset download and live Photoshop inference testing
 
 ## Goal
 
