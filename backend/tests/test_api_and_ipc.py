@@ -398,3 +398,26 @@ def test_generation_runtime_error_returns_structured_json_500(tmp_path: Path) ->
         detail = body["detail"]["detail"]
         assert "read tensor data failed" in detail
         assert "Low free RAM/virtual memory" in detail
+
+
+def test_portable_path_mapping_and_workspace_allocation_summary(tmp_path: Path) -> None:
+    """Ensure Windows host job paths remap cleanly onto backend `work_dir` (Docker mode)."""
+    from backend.app.main import _resolve_portable_path, _summarize_runtime_error
+
+    settings = _make_settings(tmp_path)
+    target = settings.work_dir / "session_abc" / "local_crop.png"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"ok")
+
+    win_style_path = "X:/workspace/runtime/jobs/session_abc/local_crop.png"
+    resolved = _resolve_portable_path(win_style_path, settings)
+    assert resolved == target
+
+    msg = _summarize_runtime_error(
+        RuntimeError(
+            "[E] qwen3vl segment 1/1 (graph) failed during workspace allocation --- execution_engine.cpp:734\n"
+            "[E] LLM prompt encoding failed --- llm_conditioner.cpp:542"
+        )
+    )
+    assert "workspace allocation" in msg
+    assert "Low free RAM/virtual memory" in msg

@@ -445,6 +445,7 @@ def test_wrap_prompt_create_asset_mode() -> None:
         rgba_suffix=suffix,
         mode="create_asset",
         extra_ref_count=0,
+        native_prompt_boost=False,
     )
     assert t2i_rgba == f"{prefix} cute chibi sword icon {suffix}"
 
@@ -467,3 +468,34 @@ def test_wrap_prompt_create_asset_mode() -> None:
     )
     assert multi_ref.startswith("Using reference images <image1> through <image3>,")
     assert "solid gray" not in multi_ref
+
+
+def test_wrap_prompt_native_prompt_boost_toggle() -> None:
+    boosted_remove = wrap_prompt_with_context(
+        "",
+        has_masked_hole_ref=True,
+        mode="generative_fill",
+        native_prompt_boost=True,
+    )
+    minimal_remove = wrap_prompt_with_context(
+        "",
+        has_masked_hole_ref=True,
+        mode="generative_fill",
+        native_prompt_boost=False,
+    )
+    assert "depth-of-field bokeh" in boosted_remove
+    assert "depth-of-field bokeh" not in minimal_remove
+    assert "Edit <image1> only" in minimal_remove
+
+    boosted_asset = wrap_prompt_with_context(
+        "sapphire crest icon",
+        mode="create_asset",
+        native_prompt_boost=True,
+    )
+    plain_asset = wrap_prompt_with_context(
+        "sapphire crest icon",
+        mode="create_asset",
+        native_prompt_boost=False,
+    )
+    assert "crisp silhouette edges" in boosted_asset
+    assert plain_asset == "sapphire crest icon"

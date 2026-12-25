@@ -73,13 +73,15 @@ def test_build_cli_command_includes_rgba_refs_sigmas_and_profile_flags(tmp_path:
     assert "--strength" in cmd and "0.65" in cmd
     assert "--diffusion-fa" in cmd
     assert "--offload-to-cpu" in cmd
-    assert "--clip-on-cpu" in cmd
+    assert "--clip-on-cpu" not in cmd
     assert "--vae-tiling" in cmd
     assert "--vae-tile-size" in cmd
     assert cmd[cmd.index("--vae-tile-size") + 1] == "512"
     assert "--mmap" in cmd
     assert "--params-backend" in cmd
     assert cmd[cmd.index("--params-backend") + 1] == "disk"
+    assert "--segmented-compute" in cmd
+    assert cmd[cmd.index("--segmented-compute") + 1] == "on"
     assert "--model-args" in cmd
     assert "qwen_image_2_1_prefix_cache_type=q8_0" in cmd
     assert "-o" in cmd
