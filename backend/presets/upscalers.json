@@ -1,0 +1,36 @@
+{
+  "upscalers": [
+    {
+      "id": "4x-nmkd-siax-200k",
+      "name": "4x NMKD Siax 200k",
+      "filename": "4x_NMKD-Siax_200k.pth",
+      "scale": 4,
+      "tile_size": 128,
+      "recommended_for": "General photography and natural textures"
+    },
+    {
+      "id": "realesrgan-x4plus",
+      "name": "RealESRGAN x4plus",
+      "filename": "RealESRGAN_x4plus.pth",
+      "scale": 4,
+      "tile_size": 128,
+      "recommended_for": "Balanced photo restoration and general imagery"
+    },
+    {
+      "id": "4x-ultrasharp",
+      "name": "4x UltraSharp",
+      "filename": "4x-UltraSharp.pth",
+      "scale": 4,
+      "tile_size": 128,
+      "recommended_for": "Crisp edges, product imagery, and fine detail"
+    },
+    {
+      "id": "realesrgan-x2plus",
+      "name": "RealESRGAN x2plus",
+      "filename": "RealESRGAN_x2plus.pth",
+      "scale": 2,
+      "tile_size": 128,
+      "recommended_for": "Fast 2x upscaling with subtle enhancement"
+    }
+  ]
+}
