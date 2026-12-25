@@ -188,6 +188,7 @@ class DraftRequest(BaseModel):
     preserve_rgba: bool | None = None
     draft_steps: int | None = Field(default=None, ge=1, le=50)
     final_steps: int | None = Field(default=None, ge=1, le=100)
+    native_prompt_boost: bool = True
     width: int | None = Field(default=None, gt=0)
     height: int | None = Field(default=None, gt=0)
 
@@ -251,6 +252,7 @@ class FinalRequest(BaseModel):
     final_steps: int | None = Field(default=None, ge=1, le=100)
     prompt_override: str | None = None
     preserve_rgba_override: bool | None = None
+    native_prompt_boost: bool | None = None
 
     @property
     def effective_edge_blend(self) -> bool:
