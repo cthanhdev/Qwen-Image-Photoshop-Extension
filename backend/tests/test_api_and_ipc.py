@@ -1152,3 +1152,39 @@ def test_custom_tuning_overrides_propagate_through_draft_and_final(tmp_path: Pat
         assert f_call.cfg_scale == 2.1
         assert f_call.sampler == "dpm++2m"
         assert f_call.strength == 0.75
+
+
+def test_expand_intent_disables_auto_preserve_rgba_on_transparent_border(
+    tmp_path: Path,
+) -> None:
+    """Transparent outpainting borders must not auto-enable preserve_rgba for expand prompts."""
+    settings = _make_settings(tmp_path)
+    runner = MockSDRunner()
+    app = create_app(settings=settings, runner=runner, start_ipc=False)
+    crop_path, mask_path, overview_path = _create_crop_and_mask(
+        tmp_path, 512, 512, transparent=True
+    )
+    expand_prompt = (
+        "Seamlessly extend and outpaint the scene beyond the original image borders."
+    )
+
+    with TestClient(app) as client:
+        r_draft = client.post(
+            "/jobs/draft",
+            json={
+                "mode": "generative_fill",
+                "prompt": expand_prompt,
+                "doc_w": 1024,
+                "doc_h": 1024,
+                "bbox": [100, 100, 612, 612],
+                "local_crop_path": str(crop_path),
+                "local_mask_path": str(mask_path),
+                "global_overview_path": str(overview_path),
+                "num_candidates": 1,
+                "base_padding_ratio": 0.0,
+            },
+        )
+        assert r_draft.status_code == 200
+        draft = r_draft.json()
+        assert draft["preserve_rgba"] is False
+        assert draft["mask_context_mode"] == "gray_hole"

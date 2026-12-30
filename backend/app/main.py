@@ -35,6 +35,7 @@ from .image_pipeline import (
     detect_disjoint_mask_islands,
     exact_fit_rgba,
     has_transparency,
+    is_expand_intent,
     load_mask,
     load_rgba,
     pad_native_1to1_rgba,
@@ -427,6 +428,7 @@ class BackendService:
         mode: str,
         explicit_override: bool | None,
         local_crop_path: str | None,
+        prompt: str = "",
     ) -> tuple[bool, bool]:
         """Return `(detected_has_transparency, effective_preserve_rgba)`."""
         detected = False
@@ -435,7 +437,7 @@ class BackendService:
             detected = has_transparency(load_rgba(crop_file))
         if explicit_override is not None:
             return detected, bool(explicit_override)
-        if mode == "generative_expand":
+        if mode == "generative_expand" or is_expand_intent(prompt):
             return detected, False
         return detected, detected
 
@@ -640,6 +642,7 @@ class BackendService:
                     mode=req.mode,
                     explicit_override=req.preserve_rgba,
                     local_crop_path=req.local_crop_path,
+                    prompt=req.prompt,
                 )
                 effective_preserve_rgba = bool(preserve_rgba and preset.supports_rgba)
 
@@ -675,6 +678,9 @@ class BackendService:
                 has_masked_hole_ref = False
                 draft_ref_images = []
 
+                is_expand_like = (req.mode == "generative_expand") or is_expand_intent(req.prompt)
+                expand_mode_key = "generative_expand" if is_expand_like else req.mode
+
                 if (
                     masked_mode
                     and resolved_crop is not None
@@ -691,7 +697,7 @@ class BackendService:
                         effective_mask_expand_px = resolve_mask_expand_px(
                             resolved_mask,
                             req.mask_expand_px,
-                            mode=req.mode,
+                            mode=expand_mode_key,
                             lock_original_alpha=False,
                         )
                     if effective_preserve_rgba and (
@@ -704,13 +710,13 @@ class BackendService:
                             effective_mask_expand_px,
                             res_plan.draft_w,
                             res_plan.draft_h,
-                            mode=req.mode,
+                            mode=expand_mode_key,
                             lock_original_alpha=False,
                             requested_expand_px=req.mask_expand_px,
                         )
                     mask_coverage = compute_mask_coverage(resolved_mask)
                     effective_context_mode = resolve_mask_context_mode(
-                        req.mask_context_mode, mask_coverage, req.prompt
+                        req.mask_context_mode, mask_coverage, req.prompt, mode=req.mode
                     )
                     draft_init_path, draft_mask_path, draft_masked_ref_path = (
                         prepare_inpaint_mask_and_init(
@@ -897,7 +903,7 @@ class BackendService:
                             edge_blend=True,
                             mask_expand_px=effective_mask_expand_px,
                             smooth_edge=bool(req.smooth_edge),
-                            skip_inverted_bg=(req.mode != "generative_expand"),
+                            skip_inverted_bg=(not is_expand_like),
                         )
                         ctx_out = drafts_dir / f"draft_{idx}_seed_{seed}_context.png"
                         save_rgba(ctx_comp, ctx_out)
@@ -1145,12 +1151,20 @@ class BackendService:
                 and session_data.get("has_overview_ref", True)
             )
 
+            prompt_for_ctx = (
+                req.prompt_override
+                if req.prompt_override is not None
+                else str(session_data.get("prompt", ""))
+            )
+            is_expand_like = (mode == "generative_expand") or is_expand_intent(prompt_for_ctx)
+            expand_mode_key = "generative_expand" if is_expand_like else mode
+
             effective_smooth_edge = bool(req.smooth_edge)
             if is_asset_mode or req.lock_original_alpha or (not effective_smooth_edge) or mode in (
                 "text_to_image",
                 "global_edit",
                 "generative_expand",
-            ):
+            ) or is_expand_like:
                 effective_mask_expand_px = 0
             elif (
                 req.mask_expand_px is not None
@@ -1161,7 +1175,7 @@ class BackendService:
                 effective_mask_expand_px = resolve_mask_expand_px(
                     local_mask_path,
                     req.mask_expand_px,
-                    mode=mode,
+                    mode=expand_mode_key,
                     lock_original_alpha=False,
                 )
             elif (
@@ -1173,7 +1187,7 @@ class BackendService:
                 effective_mask_expand_px = resolve_mask_expand_px(
                     local_mask_path,
                     req.mask_expand_px,
-                    mode=mode,
+                    mode=expand_mode_key,
                     lock_original_alpha=False,
                 )
             else:
@@ -1194,7 +1208,7 @@ class BackendService:
                     effective_mask_expand_px,
                     res_plan.final_w,
                     res_plan.final_h,
-                    mode=mode,
+                    mode=expand_mode_key,
                     lock_original_alpha=False,
                     requested_expand_px=req_exp,
                 )
@@ -1207,11 +1221,6 @@ class BackendService:
             global_pad_box: tuple[int, int, int, int] | None = None
             final_native_pad_box: tuple[int, int, int, int] | None = None
             strength: float | None = None
-            prompt_for_ctx = (
-                req.prompt_override
-                if req.prompt_override is not None
-                else str(session_data.get("prompt", ""))
-            )
             req_ctx_mode = (
                 req.mask_context_mode
                 or session_data.get("requested_mask_context_mode")
@@ -1226,7 +1235,7 @@ class BackendService:
             elif has_masked_hole_ref and local_crop_path is not None and local_mask_path is not None:
                 mask_coverage = compute_mask_coverage(local_mask_path)
                 effective_context_mode = resolve_mask_context_mode(
-                    req_ctx_mode, mask_coverage, prompt_for_ctx
+                    req_ctx_mode, mask_coverage, prompt_for_ctx, mode=mode
                 )
                 has_scene_preserve_mask = effective_context_mode == "preserve_scene"
                 use_hole_ref = not has_scene_preserve_mask
@@ -1412,7 +1421,7 @@ class BackendService:
                             sub_eff_exp = resolve_mask_expand_px(
                                 island_mask_path,
                                 req_exp,
-                                mode=mode,
+                                mode=expand_mode_key,
                                 lock_original_alpha=req.lock_original_alpha,
                             )
                         if req.lock_original_alpha or (
@@ -1425,13 +1434,13 @@ class BackendService:
                                 sub_eff_exp,
                                 sub_plan.final_w,
                                 sub_plan.final_h,
-                                mode=mode,
+                                mode=expand_mode_key,
                                 lock_original_alpha=req.lock_original_alpha,
                                 requested_expand_px=req_exp,
                             )
                         sub_cov = compute_mask_coverage(island_mask_path)
                         sub_ctx_mode = resolve_mask_context_mode(
-                            req_ctx_mode, sub_cov, prompt_for_ctx
+                            req_ctx_mode, sub_cov, prompt_for_ctx, mode=mode
                         )
                         sub_init, sub_mask_l, sub_masked_ref = prepare_inpaint_mask_and_init(
                             local_crop_path=island_crop_path,
@@ -1507,7 +1516,7 @@ class BackendService:
                             seed=sub_seed,
                             mask_expand_px=sub_eff_exp,
                             smooth_edge=effective_smooth_edge,
-                            skip_inverted_bg=(mode != "generative_expand"),
+                            skip_inverted_bg=(not is_expand_like),
                         )
                         vis = sub_comp[:, :, 3] > 0
                         dst_slice = assembled[iy1:iy2, ix1:ix2]
@@ -1883,7 +1892,7 @@ class BackendService:
                         seed=req.seed,
                         mask_expand_px=effective_mask_expand_px,
                         smooth_edge=effective_smooth_edge,
-                        skip_inverted_bg=(mode != "generative_expand"),
+                        skip_inverted_bg=(not is_expand_like),
                     )
                     composite_applied = True
                 else:

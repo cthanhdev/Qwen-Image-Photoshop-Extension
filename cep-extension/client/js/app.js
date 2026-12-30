@@ -15,6 +15,7 @@
     var QUICK_PROMPTS = {
         clean_bg: CLEAN_BG_PROMPT,
         remove_obj: "Completely remove the unwanted object and seamlessly fill the area by continuing the natural sky, walls, ground, structural lines, shadows, lighting direction, depth of field, and texture from the surrounding scene.",
+        expand_image: "Seamlessly extend and outpaint the scene beyond the original image borders, continuing the surrounding environment, architecture, horizon lines, ground, sky, lighting direction, shadows, perspective, depth of field, color grading, and natural texture cohesively and naturally.",
         flyaway_hair: "Neatly groom and tidy the hair by removing all stray flyaway hairs, wispy loose strands sticking up, and messy frizz around the outer edges so the hair silhouette is sleek, smooth, and clean. Keep the exact face, expression, clothing, and background.",
         smooth_clothes: "Freshly steam and iron the clothing fabric so it is completely smooth, crisp, flat, and neatly pressed with soft broad drape folds instead of crumpled creases and messy wrinkles. Keep the exact garment shape, printed patterns, trim, lighting, and surrounding scene.",
         hair_lines: "Transform the painted guide lines and sketch strokes into realistic flowing hair strands that strictly follow the exact curve, direction, thickness, and flow of the drawn lines. Match the subject's hair color, natural sheen, strand density, soft edges, and scene lighting.",
@@ -24,6 +25,7 @@
     var QUICK_PROMPT_BTNS = {
         clean_bg: "cleanBgBtn",
         remove_obj: "qpRemoveObjBtn",
+        expand_image: "qpExpandImgBtn",
         flyaway_hair: "qpFlyawayBtn",
         smooth_clothes: "qpSmoothClothesBtn",
         hair_lines: "qpHairLinesBtn",
@@ -2130,6 +2132,7 @@
         el("renderAnotherSeedBtn").onclick = handleRenderAnotherSeed;
         el("cleanBgBtn").onclick = handleCleanBgClick;
         el("qpRemoveObjBtn").onclick = function () { handleQuickPromptClick("remove_obj"); };
+        el("qpExpandImgBtn").onclick = function () { handleQuickPromptClick("expand_image"); };
         el("qpFlyawayBtn").onclick = function () { handleQuickPromptClick("flyaway_hair"); };
         el("qpSmoothClothesBtn").onclick = function () { handleQuickPromptClick("smooth_clothes"); };
         el("qpHairLinesBtn").onclick = function () { handleQuickPromptClick("hair_lines"); };
