@@ -780,6 +780,7 @@ def match_luminance_grain(
         if target_hp_std < 0.03:
             continue
 
+        # Band 1: fine sensor grain (sigma=1.2) matching lag-1 demosaic correlation.
         noise = rng.normal(loc=0.0, scale=1.0, size=gen_lab.shape[:2]).astype(np.float32)
         if r1 > 0.05:
             sig_c = 0.30 + 0.55 * (r1 / 0.50)
@@ -790,6 +791,32 @@ def match_luminance_grain(
             noise = noise * (target_hp_std / cur_hp_std)
         out_lab[visible, ch] = out_lab[visible, ch] + noise[visible]
 
+    # Band 2: medium-fine photographic micro-texture (L channel only, 0 on clean CG/3D).
+    orig_mid = cv2.GaussianBlur(orig_lab[:, :, 0], (0, 0), sigmaX=1.2) - cv2.GaussianBlur(
+        orig_lab[:, :, 0], (0, 0), sigmaX=2.8
+    )
+    gen_mid = cv2.GaussianBlur(gen_lab[:, :, 0], (0, 0), sigmaX=1.2) - cv2.GaussianBlur(
+        gen_lab[:, :, 0], (0, 0), sigmaX=2.8
+    )
+    o_mid_vals = orig_mid[ring_ext]
+    orig_mid_std = 1.4826 * float(np.median(np.abs(o_mid_vals - np.median(o_mid_vals))))
+    if int(np.count_nonzero(ring_int)) >= 32:
+        g_mid_vals = gen_mid[ring_int]
+    else:
+        g_mid_vals = gen_mid[ring_ext]
+    gen_mid_std = 1.4826 * float(np.median(np.abs(g_mid_vals - np.median(g_mid_vals))))
+    mid_var_diff = max(0.0, orig_mid_std * orig_mid_std - gen_mid_std * gen_mid_std)
+    target_mid_std = min(float(np.sqrt(mid_var_diff)) * float(strength), 2.8)
+    if target_mid_std >= 0.05:
+        mid_noise = rng.normal(loc=0.0, scale=1.0, size=gen_lab.shape[:2]).astype(np.float32)
+        mid_bp = cv2.GaussianBlur(mid_noise, (0, 0), sigmaX=1.2) - cv2.GaussianBlur(
+            mid_noise, (0, 0), sigmaX=2.8
+        )
+        cur_mid_std = 1.4826 * float(np.median(np.abs(mid_bp - np.median(mid_bp))))
+        if cur_mid_std > 1e-6:
+            mid_bp = mid_bp * (target_mid_std / cur_mid_std)
+            out_lab[visible, 0] = out_lab[visible, 0] + mid_bp[visible]
+
     out_lab[:, :, 0] = np.clip(out_lab[:, :, 0], 0.0, 100.0)
     out_lab[:, :, 1] = np.clip(out_lab[:, :, 1], -127.0, 127.0)
     out_lab[:, :, 2] = np.clip(out_lab[:, :, 2], -127.0, 127.0)
@@ -798,6 +825,103 @@ def match_luminance_grain(
     out = gen.copy()
     out[:, :, :3] = gen[:, :, :3]
     out[visible, :3] = np.round(out_rgb[visible]).astype(np.uint8)
+    return out
+
+
+def transfer_highfreq_micro_detail(
+    original_rgba: ImageInput,
+    generated_rgba: ImageInput,
+    mask_alpha: ImageInput | None = None,
+    sigma: float = 1.8,
+    strength: float = 0.65,
+    change_gate_delta_e: float = 22.0,
+) -> np.ndarray:
+    """Restore camera high-frequency L micro-texture (weave/pores) without pulling back folds.
+
+    Transfers high-pass luminance detail strictly where low-frequency color/structure matches
+    the original image and where the generated/upscaled image exhibits a local RMS detail deficit.
+    """
+    orig = load_rgba(original_rgba)
+    gen = load_rgba(generated_rgba)
+    if gen.shape[:2] != orig.shape[:2]:
+        orig = exact_fit_rgba(orig, gen.shape[1], gen.shape[0])
+
+    if strength <= 0.0:
+        return gen.copy()
+
+    apply_mask = (gen[:, :, 3] > 0) & (orig[:, :, 3] > 200)
+    if mask_alpha is not None:
+        m = load_mask(mask_alpha, target_size=(gen.shape[1], gen.shape[0]))
+        apply_mask = apply_mask & (m > 0)
+    if not np.any(apply_mask):
+        return gen.copy()
+
+    orig_lab = cv2.cvtColor(orig[:, :, :3].astype(np.float32) / 255.0, cv2.COLOR_RGB2LAB)
+    gen_lab = cv2.cvtColor(gen[:, :, :3].astype(np.float32) / 255.0, cv2.COLOR_RGB2LAB)
+
+    orig_l = orig_lab[:, :, 0]
+    gen_l = gen_lab[:, :, 0]
+    hp_orig = orig_l - cv2.GaussianBlur(orig_l, (0, 0), sigmaX=float(sigma))
+    hp_gen = gen_l - cv2.GaussianBlur(gen_l, (0, 0), sigmaX=float(sigma))
+
+    # Gate out regions whose macro color/structure changed strongly (e.g., new ribbons/objects).
+    orig_low = cv2.GaussianBlur(orig_lab, (0, 0), sigmaX=4.0)
+    gen_low = cv2.GaussianBlur(gen_lab, (0, 0), sigmaX=4.0)
+    delta_e = np.linalg.norm(orig_low - gen_low, axis=2)
+    gate = np.exp(-0.5 * (delta_e / max(1.0, float(change_gate_delta_e))) ** 2).astype(np.float32)
+
+    # Transfer only the local sharpness/texture deficit so already-sharp areas stay crisp.
+    rms_orig = np.sqrt(
+        np.maximum(0.0, cv2.GaussianBlur(hp_orig * hp_orig, (0, 0), sigmaX=4.0))
+    )
+    rms_gen = np.sqrt(
+        np.maximum(0.0, cv2.GaussianBlur(hp_gen * hp_gen, (0, 0), sigmaX=4.0))
+    )
+    deficit = np.clip((rms_orig - rms_gen) / (rms_orig + 0.35), 0.0, 1.0)
+
+    delta_l = np.clip(hp_orig * gate * deficit * float(strength), -4.0, 4.0)
+    out_lab = gen_lab.copy()
+    out_lab[apply_mask, 0] = np.clip(gen_l[apply_mask] + delta_l[apply_mask], 0.0, 100.0)
+
+    out_rgb = np.clip(cv2.cvtColor(out_lab, cv2.COLOR_LAB2RGB) * 255.0, 0.0, 255.0)
+    out = gen.copy()
+    out[apply_mask, :3] = np.round(out_rgb[apply_mask]).astype(np.uint8)
+    return out
+
+
+def enhance_upscaled_micro_acutance(
+    img_rgba: ImageInput,
+    mask_alpha: ImageInput | None = None,
+    amount: float = 0.28,
+    sigma: float = 1.1,
+) -> np.ndarray:
+    """Apply gentle halo-free L-channel micro-acutance to counteract upscale smoothing."""
+    rgba = load_rgba(img_rgba)
+    if amount <= 0.0:
+        return rgba.copy()
+
+    apply_mask = rgba[:, :, 3] > 0
+    if mask_alpha is not None:
+        m = load_mask(mask_alpha, target_size=(rgba.shape[1], rgba.shape[0]))
+        apply_mask = apply_mask & (m > 0)
+    if not np.any(apply_mask):
+        return rgba.copy()
+
+    lab = cv2.cvtColor(rgba[:, :, :3].astype(np.float32) / 255.0, cv2.COLOR_RGB2LAB)
+    l_ch = lab[:, :, 0]
+    detail = l_ch - cv2.GaussianBlur(l_ch, (0, 0), sigmaX=float(sigma))
+    # Suppress strong contrast edges AND their blur tails so outlines stay halo-free.
+    gx = cv2.Sobel(l_ch, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(l_ch, cv2.CV_32F, 0, 1, ksize=3)
+    grad_mag = np.sqrt(gx * gx + gy * gy)
+    local_edge = cv2.dilate(grad_mag, np.ones((5, 5), dtype=np.uint8))
+    edge_suppress = np.exp(-0.5 * (local_edge / 22.0) ** 2).astype(np.float32)
+    boost = np.clip(detail * float(amount) * edge_suppress, -3.0, 3.0)
+
+    lab[apply_mask, 0] = np.clip(l_ch[apply_mask] + boost[apply_mask], 0.0, 100.0)
+    out_rgb = np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB) * 255.0, 0.0, 255.0)
+    out = rgba.copy()
+    out[apply_mask, :3] = np.round(out_rgb[apply_mask]).astype(np.uint8)
     return out
 
 

@@ -1267,7 +1267,7 @@
             maskContextMode: el("maskContextSelect") ? (el("maskContextSelect").value || "auto") : "auto",
             renderTier: getSelectedRenderTier(),
             draftTier: el("draftTierSelect") ? (el("draftTierSelect").value || "auto") : "auto",
-            tiledRefine: el("tiledRefineToggle") ? !!el("tiledRefineToggle").checked : true,
+            tiledRefine: el("tiledRefineToggle") ? !!el("tiledRefineToggle").checked : false,
             edgeBlend: el("edgeBlendSelect").value || "delta_lab",
             grainMatch: !!el("grainMatchToggle").checked,
             lockOriginalAlpha: !!el("lockAlphaToggle").checked,

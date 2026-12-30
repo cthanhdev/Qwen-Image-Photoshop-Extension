@@ -9,10 +9,11 @@ A 100% local, offline AI studio for **Adobe Photoshop CC 2015–2025+ (Windows)*
 - **Universal Offline Photoshop Panel (CC 2015–2025+)**: Sideloaded per-user CEP panel (no admin required) that works even when Photoshop is blocked by a firewall thanks to an automatic **File-Queue IPC** fallback.
 - **Runs From 4 GB VRAM Laptops to 24 GB+ Workstations**: Adaptive hardware profiles (`ultra_low`, `mid`, `high`) stream weights directly from disk on low-VRAM GPUs, keep models warm on high-VRAM GPUs, and auto-recover from VRAM OOM by stepping down one tier (`2K → 1.5K → 1K → 0.5K`).
 - **2-Stage Draft → Final HQ + Fullscreen Preview Window**: Generates **3 fast draft candidates** without touching your document. Inspect them seamlessly blended onto your real photo in a resizable/fullscreen **Preview Window** (hold `Space` for Before/After), then re-render your favorite seed at full quality into a non-destructive Layer Group + editable Layer Mask.
-- **True 1:1 Native Quality up to 2K + Smart `> 2K` Scaling**: Sub-2K masks render at native 1:1 sharpness (`0.5K` / `1K` / `1.5K` / `2K Max` up to `2048×2048` or `2752×1536`) with zero double resampling. Masks larger than 2K automatically split disjoint islands at 1:1 or upscale cleanly via 4x RRDBNet (`4xLSDIRplus` / `4xNomos8kSC`) with seamless tiled refinement.
+- **True 1:1 Native Quality up to 2K + Smart `> 2K` Scaling**: Sub-2K masks render at native 1:1 sharpness (`0.5K` / `1K` / `1.5K` / `2K Max` up to `2048×2048` or `2752×1536`) with zero double resampling. Masks larger than 2K automatically split disjoint islands at 1:1 or upscale cleanly via **4x RealPLKSR ONNX** (`4x-UltraSharpV2_Lite`, default) or 4x RRDBNet (`4xLSDIRplus` / `4xNomos8kSC`) paired with Frequency Separation micro-detail restore and 2-band texture matching.
 - **Zero-Bleed Seamless Blending**: Leaves untouched pixels 100% intact while automatically matching surrounding lighting, color tone, and real camera grain — with ICC color profile preservation, high-DPI exact alignment, and a `Smooth Edge` ON/OFF toggle.
 - **Native 32-bit RGBA Transparency (`Create Asset` Tab)**: Dedicated mask-free tab generates icons, stickers, props, VFX overlays, or subject cutouts with genuine **32-bit RGBA** transparency (hair, glass, glow) from text or 1–10 images — no separate background remover needed.
 - **One-Click Retouching & Pro Control**: Auto-captures active Selections or Layer Masks, empty-prompt **Auto-Remove**, **8 Quick Prompts** (`Clean BG`, `Remove Object`, `Expand Image`, `Flyaway Hair`, `Smooth Clothes`, `Hair Along Lines`, `Hair Highlight`, `Hair Ribbons`), up to 10 **Multi-Reference** images, and optional locked-default **Model & Adherence** tuning.
+- **Bundled Prompt Guide**: Standalone `Qwen-Image-2.1-Turbo` prompt guide and templates live under [`prompts/qwen-image-prompt-engineer/SKILL.md`](prompts/qwen-image-prompt-engineer/SKILL.md) and [`templates-and-examples.md`](prompts/qwen-image-prompt-engineer/references/templates-and-examples.md) — ready to reference directly or paste into any AI assistant (Gemini, ChatGPT, Claude, etc.).
 
 ---
 
@@ -120,6 +121,7 @@ Override any URL with `--url-override KEY=URL` or `ASSET_URL_<KEY_UPPER>` in `.e
 | `llm` | `models/` | `Qwen3-VL-8B-Instruct-Q4_K_M.gguf` | [`unsloth/Qwen3-VL-8B-Instruct-GGUF`](https://huggingface.co/unsloth/Qwen3-VL-8B-Instruct-GGUF) |
 | `mmproj` | `models/` | `mmproj-Qwen3-VL-8B-Instruct-F16.gguf` | [`unsloth/Qwen3-VL-8B-Instruct-GGUF`](https://huggingface.co/unsloth/Qwen3-VL-8B-Instruct-GGUF) (rename `mmproj-F16.gguf`) |
 | `vae` | `models/` | `qwen_image_2.1_vae_bf16.safetensors` | [`Comfy-Org/Qwen-Image-2.1`](https://huggingface.co/Comfy-Org/Qwen-Image-2.1) |
+| `upscalers` | `models/upscalers/` | `4x-UltraSharpV2_Lite_fp16_op17.onnx` | [`Kim2091/UltraSharpV2`](https://huggingface.co/Kim2091/UltraSharpV2) |
 | `upscalers` | `models/upscalers/` | `4xLSDIRplus.safetensors` | [`easygoing0114/AI_upscalers`](https://huggingface.co/easygoing0114/AI_upscalers) |
 | `upscalers` | `models/upscalers/` | `4xNomos8kSC.safetensors` | [`Phips/4xNomos8kSC`](https://huggingface.co/Phips/4xNomos8kSC) |
 | `sd-cpp` | `bin/stable-diffusion.cpp/` | `sd-cli.exe`, `sd-server.exe` (+ DLLs) | [`leejet/stable-diffusion.cpp` Releases](https://github.com/leejet/stable-diffusion.cpp/releases/latest) |
@@ -159,6 +161,8 @@ All paths, ports, and defaults live in `.env` (template: [`.env.example`](.env.e
 cp .env.example .env
 docker compose --env-file .env -f docker/docker-compose.yml up --build
 ```
+
+> **Clean Repository Scope**: This repository ships only runnable user-facing project files. Personal AI agent and local tooling files (`.agents/`, `AGENTS.md`, `.cursor/`, `.claude/`, `.gemini/`, etc.) are intentionally excluded via `.gitignore`.
 
 ---
 

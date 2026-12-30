@@ -231,7 +231,7 @@
         var autoLaunch = parseBoolean(pick(["autoLaunch", "AUTO_LAUNCH_BACKEND"], true), true);
         var hardwareProfile = String(pick(["hardwareProfile", "HARDWARE_PROFILE"], "auto"));
         var defaultModelPreset = String(pick(["defaultModelPreset", "DEFAULT_MODEL_PRESET"], "qwen-image-2.1-turbo-q6k"));
-        var defaultUpscalerPreset = String(pick(["defaultUpscalerPreset", "DEFAULT_UPSCALER_PRESET"], "4x-lsdir-plus"));
+        var defaultUpscalerPreset = String(pick(["defaultUpscalerPreset", "DEFAULT_UPSCALER_PRESET"], "4x-ultrasharp-v2-lite"));
 
         var baseUrl = "http://" + backendHost + ":" + String(parsedPort);
 

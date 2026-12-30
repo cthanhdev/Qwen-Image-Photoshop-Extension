@@ -84,6 +84,17 @@ ASSET_MANIFEST: List[AssetSpec] = [
         description="Qwen-Image-2.1 VAE decoder/encoder (bf16 safetensors).",
     ),
     AssetSpec(
+        key="upscaler_4x_ultrasharp_v2_lite",
+        component="upscalers",
+        target_kind="upscalers",
+        filename="4x-UltraSharpV2_Lite_fp16_op17.onnx",
+        url=(
+            "https://huggingface.co/Kim2091/UltraSharpV2/resolve/main/"
+            "4x-UltraSharpV2_Lite_fp16_op17.onnx"
+        ),
+        description="Default 4x RealPLKSR ONNX upscaler for crisp 4K-5K photos and general scenes.",
+    ),
+    AssetSpec(
         key="upscaler_4x_lsdir_plus",
         component="upscalers",
         target_kind="upscalers",

@@ -60,7 +60,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     HARDWARE_PROFILE=auto \
     ENABLE_VRAM_SAFETY_CAP=false \
     DEFAULT_MODEL_PRESET=qwen-image-2.1-turbo-q6k \
-    DEFAULT_UPSCALER_PRESET=4x-lsdir-plus \
+    DEFAULT_UPSCALER_PRESET=4x-ultrasharp-v2-lite \
     SD_SERVER_IDLE_UNLOAD_SEC=60
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

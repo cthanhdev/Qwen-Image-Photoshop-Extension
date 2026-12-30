@@ -43,7 +43,7 @@ class AppSettings(BaseModel):
     presets_dir: Path
     hardware_profile: str = "auto"
     default_model_preset: str = "qwen-image-2.1-turbo-q6k"
-    default_upscaler_preset: str = "4x-lsdir-plus"
+    default_upscaler_preset: str = "4x-ultrasharp-v2-lite"
     sd_server_idle_unload_sec: int = 60
     enable_vram_safety_cap: bool = False
 
@@ -89,7 +89,7 @@ def get_settings(env_file: Path | None = None) -> AppSettings:
         presets_dir=_resolve_path(read_str("PRESETS_DIR", "backend/presets"), project_root),
         hardware_profile=read_str("HARDWARE_PROFILE", "auto").strip().lower(),
         default_model_preset=read_str("DEFAULT_MODEL_PRESET", "qwen-image-2.1-turbo-q6k").strip(),
-        default_upscaler_preset=read_str("DEFAULT_UPSCALER_PRESET", "4x-lsdir-plus").strip(),
+        default_upscaler_preset=read_str("DEFAULT_UPSCALER_PRESET", "4x-ultrasharp-v2-lite").strip(),
         sd_server_idle_unload_sec=read_int("SD_SERVER_IDLE_UNLOAD_SEC", 60),
         enable_vram_safety_cap=read_bool("ENABLE_VRAM_SAFETY_CAP", False),
     )

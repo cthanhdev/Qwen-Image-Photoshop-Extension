@@ -413,8 +413,37 @@ class SDRunner:
         upscaler: UpscalerPreset,
         profile: HardwareProfile,
     ) -> Path:
-        """Execute a tiled ESRGAN upscale job via `sd-cli` and return the output path."""
+        """Execute a tiled upscaler job via ONNX Runtime or `sd-cli` and return output path."""
         output_path.parent.mkdir(parents=True, exist_ok=True)
+        if upscaler.backend == "onnx" or upscaler.filename.lower().endswith(".onnx"):
+            from .onnx_upscaler import run_onnx_upscale
+
+            model_path = self.settings.upscalers_dir / upscaler.filename
+            label = f"onnx-upscale {upscaler.id}"
+            with self._gpu_lock:
+                with self._lock:
+                    if job_id in self._cancelled:
+                        self._cancelled.discard(job_id)
+                        raise RuntimeError(f"Job {job_id!r} was cancelled.")
+                started = time.monotonic()
+                _emit_console(f"[{label}] START job={job_id}")
+                try:
+                    run_onnx_upscale(
+                        input_path=input_path,
+                        output_path=output_path,
+                        model_path=model_path,
+                        scale=upscaler.scale,
+                        tile_size=upscaler.tile_size,
+                        overlap=upscaler.overlap,
+                        is_cancelled=lambda: job_id in self._cancelled,
+                    )
+                finally:
+                    elapsed_s = time.monotonic() - started
+                    _emit_console(f"[{label}] DONE job={job_id} elapsed={elapsed_s:.1f}s")
+                    with self._lock:
+                        self._cancelled.discard(job_id)
+            return output_path
+
         cmd = self.build_upscale_command(input_path, output_path, upscaler, profile)
         self._run_subprocess(job_id, cmd, label=f"sd-upscale {upscaler.id}")
         return output_path

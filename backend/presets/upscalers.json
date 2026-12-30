@@ -1,6 +1,16 @@
 {
   "upscalers": [
     {
+      "id": "4x-ultrasharp-v2-lite",
+      "name": "4x UltraSharpV2 Lite (RealPLKSR ONNX - Crisp)",
+      "filename": "4x-UltraSharpV2_Lite_fp16_op17.onnx",
+      "scale": 4,
+      "tile_size": 256,
+      "overlap": 16,
+      "backend": "onnx",
+      "recommended_for": "Fast crisp 4K-5K upscaling for photos, cosplay, and general scenes without plastic smoothing"
+    },
+    {
       "id": "4x-lsdir-plus",
       "name": "4x LSDIRplus (Landscape / Environment)",
       "filename": "4xLSDIRplus.safetensors",

@@ -42,8 +42,18 @@ def test_bundled_upscaler_presets_include_required_models() -> None:
     registry = PresetRegistry(settings.presets_dir)
     upscalers = {u.id: u for u in registry.list_upscalers()}
 
-    assert list(upscalers.keys()) == ["4x-lsdir-plus", "4x-nomos8k-sc"]
+    assert list(upscalers.keys()) == [
+        "4x-ultrasharp-v2-lite",
+        "4x-lsdir-plus",
+        "4x-nomos8k-sc",
+    ]
+    onnx_preset = registry.get_upscaler("4x-ultrasharp-v2-lite")
+    assert onnx_preset.backend == "onnx"
+    assert onnx_preset.tile_size == 256
+    assert onnx_preset.overlap == 16
+    assert onnx_preset.scale == 4
     for expected_id in ("4x-lsdir-plus", "4x-nomos8k-sc"):
+        assert registry.get_upscaler(expected_id).backend == "sd_cli"
         assert registry.get_upscaler(expected_id).tile_size == 256
         assert registry.get_upscaler(expected_id).scale == 4
 

@@ -33,6 +33,7 @@ from .image_pipeline import (
     compute_tile_grid,
     crop_native_1to1_rgba,
     detect_disjoint_mask_islands,
+    enhance_upscaled_micro_acutance,
     exact_fit_rgba,
     has_transparency,
     is_expand_intent,
@@ -49,6 +50,7 @@ from .image_pipeline import (
     save_rgba,
     stitch_refined_tiles,
     strip_negative_prompt_block,
+    transfer_highfreq_micro_detail,
     unpad_aspect_rgba,
     wrap_prompt_with_context,
 )
@@ -1863,6 +1865,34 @@ class BackendService:
                                     message="Tiled Refine skipped (VRAM limit); keeping ESRGAN upscale",
                                 )
                                 tiled_refined = False
+
+                if (
+                    upscaled
+                    and not tiled_refined
+                    and not is_asset_mode
+                    and res_plan.upscale_factor > 1.15
+                ):
+                    gen_rgba = enhance_upscaled_micro_acutance(
+                        gen_rgba,
+                        mask_alpha=local_mask_path if (local_mask_path and local_mask_path.is_file()) else None,
+                        amount=0.28,
+                        sigma=1.1,
+                    )
+                    if (
+                        orig_rgba is not None
+                        and (has_scene_preserve_mask or mode == "global_edit")
+                        and not is_expand_like
+                    ):
+                        gen_rgba = transfer_highfreq_micro_detail(
+                            orig_rgba,
+                            gen_rgba,
+                            mask_alpha=local_mask_path if (local_mask_path and local_mask_path.is_file()) else None,
+                            sigma=1.8,
+                            strength=0.65,
+                        )
+                        _log_stage("DETAIL-RESTORE applied micro-acutance + frequency separation")
+                    else:
+                        _log_stage("DETAIL-RESTORE applied halo-free micro-acutance")
 
                 if (
                     orig_rgba is not None

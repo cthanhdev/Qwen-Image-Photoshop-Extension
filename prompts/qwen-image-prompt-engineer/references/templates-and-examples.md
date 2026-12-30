@@ -106,5 +106,5 @@ A candid twilight street photograph of a cozy Tokyo ramen shop facade after ligh
 ## 9. Portability: Using This Skill in Other AI Models
 
 This skill is self-contained and machine-agnostic:
-- **Antigravity / Cursor / Claude Code / Codex**: Auto-discovered from `.agents/skills/qwen-image-prompt-engineer/SKILL.md` (or copy the `qwen-image-prompt-engineer/` folder into another workspace's `.agents/skills/` or global skills directory).
+- **AI Coding Assistants (Antigravity / Cursor / Claude Code / Codex)**: Reference or copy the `prompts/qwen-image-prompt-engineer/` folder into your local tool's skills directory.
 - **Gemini Gems / ChatGPT Custom GPTs / Claude Projects**: Paste the contents of `SKILL.md` (and optionally `templates-and-examples.md`) directly into the Gem / GPT / Project **System Instructions**, then send any rough Vietnamese/English/Chinese idea to get an audited, ready-to-paste `Qwen-Image-2.1-Turbo` prompt.

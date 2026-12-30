@@ -7,3 +7,5 @@ numpy
 opencv-python-headless
 pytest
 httpx
+onnxruntime-directml; sys_platform == "win32"
+onnxruntime; sys_platform != "win32"
