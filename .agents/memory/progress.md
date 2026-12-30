@@ -55,6 +55,7 @@
 - [x] Implemented **1:1 Native Canvas-Snap & Zero-Resample Pad/Crop** (`DEC-038`) for all `<= 2K` renders: added `compute_canvas_snap_bbox` + `PlanResponse.snap_bbox` wired to `exportDualViewAssets(..., overrideBbox)` in CEP, and added `pad_native_1to1_rgba`, `crop_native_1to1_rgba`, and `prepare_inpaint_mask_and_init_1to1` for zero-resample reflect-pad/crop fallback in `backend/app/main.py`.
 - [x] Added **Model & Adherence** tuning controls (locked behind opt-in `Custom Tuning` toggle, OFF by default, with `Reset` button) and expanded Edit / Fill Quick Prompts to 7 Qwen-Image-2.1-Turbo positive-only pills (`DEC-039`), wired end-to-end with `cfg_scale`, `sampler`, and `inpaint_strength` overrides across `sd_runner.py`, `schemas.py`, and `main.py`.
 - [x] Fixed masked edit/removal no-op bug (`DEC-040`) verified via live A/B traces: added intent-aware `resolve_mask_context_mode` (`gray_hole` for `<70%` object removal, `preserve_scene` for all in-place retouching), action-first `preserve_scene` prompting in `wrap_prompt_with_context`, decisive Quick Prompt rewrites, and `requestPlanPreview(onDone)` sync before `exportDualViewAssets`.
+- [x] Added audited Qwen-Image-2.1-Turbo **Expand Image (Outpainting)** Quick Prompt (`qpExpandImgBtn` / `expand_image`) and hardened backend outpainting intent routing (`is_expand_intent` in `image_pipeline.py`, `gray_hole` priority, double-wrap-free prompt composition, auto `preserve_rgba=False` on transparent borders, and `skip_inverted_bg=False` / `expand_mode_key` parity in `main.py`).
 
 ## Next Steps
 

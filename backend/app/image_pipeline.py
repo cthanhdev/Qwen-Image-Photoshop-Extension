@@ -883,6 +883,24 @@ _OBJECT_REMOVAL_PHRASE_RE = re.compile(
 )
 
 
+_EXPAND_INTENT_RE = re.compile(
+    r"\b(?:"
+    r"outpaint\w*|"
+    r"(?:extend|expand)(?:\s+and\s+(?:outpaint|expand|extend))?\s+(?:the\s+|this\s+)?"
+    r"(?:scene|image|photo\w*|picture|canvas|frame|background|border\w*|edges?)|"
+    r"beyond\s+the\s+(?:original\s+)?(?:image|photo\w*|canvas|frame)\s+border\w*"
+    r")\b|mở\s*rộng\s*(?:bức\s*hình|hình|ảnh|khung\s*hình|nền)",
+    re.IGNORECASE,
+)
+
+
+def is_expand_intent(prompt: str) -> bool:
+    """Return True when the prompt asks to outpaint/extend the image beyond its borders."""
+    if not prompt or not prompt.strip():
+        return False
+    return bool(_EXPAND_INTENT_RE.search(prompt))
+
+
 def is_inplace_retouch_intent(prompt: str) -> bool:
     """Return True when the prompt modifies visible subject/clothing/hair/line details in place."""
     if not prompt or not prompt.strip():
@@ -904,12 +922,15 @@ def resolve_mask_context_mode(
     requested_mode: str | None,
     mask_coverage: float,
     prompt: str,
+    mode: str = "generative_fill",
 ) -> Literal["preserve_scene", "gray_hole"]:
     """Resolve whether `<image1>` should keep the original scene or mask with a gray hole."""
     norm = (requested_mode or "auto").strip().lower()
     if norm == "preserve_scene":
         return "preserve_scene"
     if norm == "gray_hole":
+        return "gray_hole"
+    if mode == "generative_expand" or is_expand_intent(prompt):
         return "gray_hole"
     if is_inplace_retouch_intent(prompt):
         return "preserve_scene"
@@ -1661,6 +1682,18 @@ def wrap_prompt_with_context(
                         "Edit <image1> only: extend the scene into the solid gray masked region. "
                         "Keep everything outside the gray region unchanged."
                     )
+            elif is_expand_intent(base):
+                sep = "" if base[-1] in ".!?" else "."
+                if native_prompt_boost:
+                    parts.append(
+                        f"Edit <image1> only: fill the solid gray masked region seamlessly. "
+                        f"{base}{sep} Keep all original areas outside the gray region completely identical."
+                    )
+                else:
+                    parts.append(
+                        f"Edit <image1> only: fill the solid gray masked region. "
+                        f"{base}{sep} Keep everything outside the gray region unchanged."
+                    )
             else:
                 if native_prompt_boost:
                     parts.append(
@@ -1674,6 +1707,18 @@ def wrap_prompt_with_context(
                         f"Edit <image1> only: extend the scene into the solid gray masked region "
                         f"with {base}. Keep everything outside the gray region unchanged."
                     )
+        elif is_expand_intent(base):
+            sep = "" if base[-1] in ".!?" else "."
+            if native_prompt_boost:
+                parts.append(
+                    f"Edit <image1> only: fill the solid gray masked region seamlessly. "
+                    f"{base}{sep} Keep all original areas outside the gray region completely identical."
+                )
+            else:
+                parts.append(
+                    f"Edit <image1> only: fill the solid gray masked region. "
+                    f"{base}{sep} Keep everything outside the gray region unchanged."
+                )
         elif not base or is_remove_intent(base):
             if native_prompt_boost:
                 parts.append(

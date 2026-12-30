@@ -30,6 +30,7 @@ from backend.app.image_pipeline import (
     dilate_rgb_into_transparent,
     exact_fit_rgba,
     has_transparency,
+    is_expand_intent,
     is_remove_intent,
     match_luminance_grain,
     normalize_bbox,
@@ -1027,3 +1028,39 @@ def test_intent_aware_mask_context_mode_and_direct_preserve_prompt() -> None:
     assert wrapped.startswith("Edit <image1>: Freshly steam and iron")
     assert "completely identical" not in wrapped.lower()
     assert "solid gray" not in wrapped.lower()
+
+
+def test_expand_image_intent_routing_and_prompt_wrap() -> None:
+    """Verify Expand Image intent routes to gray_hole without double-wrapping or alpha leaks."""
+    expand_prompt = (
+        "Seamlessly extend and outpaint the scene beyond the original image borders, "
+        "continuing the surrounding environment, architecture, horizon lines, ground, sky, "
+        "lighting direction, shadows, perspective, depth of field, color grading, and natural "
+        "texture cohesively and naturally."
+    )
+    assert is_expand_intent(expand_prompt) is True
+    assert is_expand_intent("outpaint left and right") is True
+    assert is_expand_intent("mở rộng bức hình") is True
+    assert is_expand_intent("Completely remove the unwanted object and seamlessly fill") is False
+    assert is_expand_intent("Neatly groom and tidy the hair by removing all stray flyaway hairs") is False
+    assert is_expand_intent("Freshly steam and iron the clothing fabric so it is completely smooth") is False
+    assert is_expand_intent("Remove all background clutter, light stands, tripods, and bystanders") is False
+
+    # Outpainting must always use gray_hole on auto even when borders cover >= 45%.
+    assert resolve_mask_context_mode("auto", 0.65, expand_prompt) == "gray_hole"
+    assert resolve_mask_context_mode("auto", 0.70, "blue sky", mode="generative_expand") == "gray_hole"
+    # Explicit override is still honored.
+    assert resolve_mask_context_mode("preserve_scene", 0.65, expand_prompt) == "preserve_scene"
+
+    for mode_name in ("generative_expand", "generative_fill"):
+        wrapped = wrap_prompt_with_context(
+            prompt=expand_prompt,
+            mode=mode_name,
+            has_masked_hole_ref=True,
+            native_prompt_boost=True,
+        )
+        assert wrapped.startswith("Edit <image1> only:")
+        assert "with seamlessly" not in wrapped.lower()
+        assert "transparent" not in wrapped.lower()
+        assert "alpha" not in wrapped.lower()
+        assert "negative prompt" not in wrapped.lower()
