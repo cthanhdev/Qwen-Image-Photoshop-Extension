@@ -21,16 +21,10 @@ def test_bundled_model_presets_match_qwen_turbo_spec() -> None:
     registry = PresetRegistry(settings.presets_dir)
     models = {m.id: m for m in registry.list_models()}
 
-    assert "qwen-image-2.1-turbo-q4km" in models
-    assert "qwen-image-2.1-turbo-q6k" in models
-    assert "qwen-image-2.1-turbo-q3kxl" in models
+    assert list(models.keys()) == ["qwen-image-2.1-turbo-q6k"]
 
     expected_sigmas = "1.0,0.978453,0.95418,0.926626,0.89508,0.845148,0.704534,0.414568,0.0"
-    for preset_id in (
-        "qwen-image-2.1-turbo-q4km",
-        "qwen-image-2.1-turbo-q6k",
-        "qwen-image-2.1-turbo-q3kxl",
-    ):
+    for preset_id in ("qwen-image-2.1-turbo-q6k",):
         preset = registry.get_model(preset_id)
         assert preset.sigmas == expected_sigmas
         assert preset.draft_sigmas == expected_sigmas
@@ -48,14 +42,10 @@ def test_bundled_upscaler_presets_include_required_models() -> None:
     registry = PresetRegistry(settings.presets_dir)
     upscalers = {u.id: u for u in registry.list_upscalers()}
 
-    for expected_id in (
-        "4x-nmkd-siax-200k",
-        "realesrgan-x4plus",
-        "4x-ultrasharp",
-        "realesrgan-x2plus",
-    ):
-        assert expected_id in upscalers
-        assert registry.get_upscaler(expected_id).tile_size == 128
+    assert list(upscalers.keys()) == ["4x-lsdir-plus", "4x-nomos8k-sc"]
+    for expected_id in ("4x-lsdir-plus", "4x-nomos8k-sc"):
+        assert registry.get_upscaler(expected_id).tile_size == 256
+        assert registry.get_upscaler(expected_id).scale == 4
 
 
 def test_registry_missing_preset_raises_key_error(tmp_path: Path) -> None:

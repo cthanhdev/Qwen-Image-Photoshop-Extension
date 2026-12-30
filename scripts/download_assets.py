@@ -40,17 +40,6 @@ class AssetSpec:
 # or --url-override KEY=URL when using local mirrors or newer upstream tags.
 ASSET_MANIFEST: List[AssetSpec] = [
     AssetSpec(
-        key="model_q4km",
-        component="model-q4km",
-        target_kind="models",
-        filename="qwen-image-2.1-turbo-Q4_K_M.gguf",
-        url=(
-            "https://huggingface.co/unsloth/Qwen-Image-2.1-Turbo-GGUF/"
-            "resolve/main/qwen-image-2.1-turbo-Q4_K_M.gguf"
-        ),
-        description="Qwen-Image-2.1-Turbo DiT denoiser (Q4_K_M, balanced quality/VRAM).",
-    ),
-    AssetSpec(
         key="model_q6k",
         component="model-q6k",
         target_kind="models",
@@ -60,17 +49,6 @@ ASSET_MANIFEST: List[AssetSpec] = [
             "resolve/main/qwen-image-2.1-turbo-Q6_K.gguf"
         ),
         description="Qwen-Image-2.1-Turbo DiT denoiser (Q6_K, high fidelity).",
-    ),
-    AssetSpec(
-        key="model_q3kxl",
-        component="model-q3kxl",
-        target_kind="models",
-        filename="qwen-image-2.1-turbo-Q3_K_XL.gguf",
-        url=(
-            "https://huggingface.co/unsloth/Qwen-Image-2.1-Turbo-GGUF/"
-            "resolve/main/qwen-image-2.1-turbo-Q3_K_XL.gguf"
-        ),
-        description="Qwen-Image-2.1-Turbo DiT denoiser (Q3_K_XL, ultra-low VRAM).",
     ),
     AssetSpec(
         key="llm_q4km",
@@ -106,48 +84,26 @@ ASSET_MANIFEST: List[AssetSpec] = [
         description="Qwen-Image-2.1 VAE decoder/encoder (bf16 safetensors).",
     ),
     AssetSpec(
-        key="upscaler_4x_nmkd_siax_200k",
+        key="upscaler_4x_lsdir_plus",
         component="upscalers",
         target_kind="upscalers",
-        filename="4x_NMKD-Siax_200k.pth",
+        filename="4xLSDIRplus.safetensors",
         url=(
-            "https://huggingface.co/uwg/upscaler/resolve/main/"
-            "ESRGAN/4x_NMKD-Siax_200k.pth"
+            "https://huggingface.co/easygoing0114/AI_upscalers/resolve/"
+            "ed0a8acf8756129fbd1002c4bf62d838db65d9cb/4xLSDIRplus.safetensors"
         ),
-        description="Default photo-balanced 4x ESRGAN upscaler (recommended for general edits).",
+        description="Default 4x RRDBNet upscaler for large environments, landscapes, and 3D-to-photo scenes.",
     ),
     AssetSpec(
-        key="upscaler_realesrgan_x4plus",
+        key="upscaler_4x_nomos8k_sc",
         component="upscalers",
         target_kind="upscalers",
-        filename="RealESRGAN_x4plus.pth",
+        filename="4xNomos8kSC.safetensors",
         url=(
-            "https://github.com/xinntao/Real-ESRGAN/releases/download/"
-            "v0.1.0/RealESRGAN_x4plus.pth"
+            "https://huggingface.co/Phips/4xNomos8kSC/resolve/main/"
+            "4xNomos8kSC.safetensors"
         ),
-        description="Real-ESRGAN x4plus general photographic upscaler.",
-    ),
-    AssetSpec(
-        key="upscaler_4x_ultrasharp",
-        component="upscalers",
-        target_kind="upscalers",
-        filename="4x-UltraSharp.pth",
-        url=(
-            "https://huggingface.co/Kim2091/UltraSharp/resolve/main/"
-            "4x-UltraSharp.pth"
-        ),
-        description="High-detail 4x ESRGAN upscaler for crisp textures and illustration.",
-    ),
-    AssetSpec(
-        key="upscaler_realesrgan_x2plus",
-        component="upscalers",
-        target_kind="upscalers",
-        filename="RealESRGAN_x2plus.pth",
-        url=(
-            "https://github.com/xinntao/Real-ESRGAN/releases/download/"
-            "v0.2.1/RealESRGAN_x2plus.pth"
-        ),
-        description="Real-ESRGAN x2plus lightweight upscaler for modest Zone 3 enlargement.",
+        description="4x RRDBNet upscaler for close-up textures, portraits, cosplay, and fine surface detail.",
     ),
     AssetSpec(
         key="sd_cpp_cuda",
@@ -183,9 +139,7 @@ ASSET_MANIFEST: List[AssetSpec] = [
 
 COMPONENT_CHOICES: Tuple[str, ...] = (
     "sd-cpp",
-    "model-q4km",
     "model-q6k",
-    "model-q3kxl",
     "llm",
     "mmproj",
     "vae",
@@ -289,7 +243,7 @@ def expand_components(raw_components: Sequence[str]) -> List[str]:
     if not expanded:
         return ["all"]
     if "all" in expanded:
-        return ["sd-cpp", "model-q4km", "model-q6k", "model-q3kxl", "llm", "mmproj", "vae", "upscalers"]
+        return ["sd-cpp", "model-q6k", "llm", "mmproj", "vae", "upscalers"]
     seen = set()
     ordered: List[str] = []
     for comp in expanded:

@@ -1,36 +1,20 @@
 {
   "upscalers": [
     {
-      "id": "4x-nmkd-siax-200k",
-      "name": "4x NMKD Siax 200k",
-      "filename": "4x_NMKD-Siax_200k.pth",
+      "id": "4x-lsdir-plus",
+      "name": "4x LSDIRplus (Landscape / Environment)",
+      "filename": "4xLSDIRplus.safetensors",
       "scale": 4,
-      "tile_size": 128,
-      "recommended_for": "General photography and natural textures"
+      "tile_size": 256,
+      "recommended_for": "Large environments, landscapes, architecture, and 3D-to-photo scenes"
     },
     {
-      "id": "realesrgan-x4plus",
-      "name": "RealESRGAN x4plus",
-      "filename": "RealESRGAN_x4plus.pth",
+      "id": "4x-nomos8k-sc",
+      "name": "4x Nomos8kSC (Close-up / Detail)",
+      "filename": "4xNomos8kSC.safetensors",
       "scale": 4,
-      "tile_size": 128,
-      "recommended_for": "Balanced photo restoration and general imagery"
-    },
-    {
-      "id": "4x-ultrasharp",
-      "name": "4x UltraSharp",
-      "filename": "4x-UltraSharp.pth",
-      "scale": 4,
-      "tile_size": 128,
-      "recommended_for": "Crisp edges, product imagery, and fine detail"
-    },
-    {
-      "id": "realesrgan-x2plus",
-      "name": "RealESRGAN x2plus",
-      "filename": "RealESRGAN_x2plus.pth",
-      "scale": 2,
-      "tile_size": 128,
-      "recommended_for": "Fast 2x upscaling with subtle enhancement"
+      "tile_size": 256,
+      "recommended_for": "Close-up textures, portraits, cosplay, fabric, and fine surface detail"
     }
   ]
 }

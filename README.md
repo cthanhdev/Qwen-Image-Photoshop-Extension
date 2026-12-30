@@ -95,7 +95,7 @@ This creates `.env` (from `.env.example`), runtime folders, `.venv` with `backen
 .venv\Scripts\python.exe scripts\download_assets.py --dry-run --component all --backend cuda
 
 # Download starter bundle (swap --backend cuda for vulkan or cpu if needed)
-.venv\Scripts\python.exe scripts\download_assets.py --component sd-cpp,model-q4km,llm,mmproj,vae,upscalers --backend cuda
+.venv\Scripts\python.exe scripts\download_assets.py --component sd-cpp,model-q6k,llm,mmproj,vae,upscalers --backend cuda
 ```
 
 <details>
@@ -105,15 +105,12 @@ Override any URL via `ASSET_URL_<KEY_UPPER>` in `.env` or `--url-override KEY=UR
 
 | Component Flag | Target Folder (`.env` key) | Filename | Purpose |
 | :--- | :--- | :--- | :--- |
-| `model-q4km` | `models/` (`MODELS_DIR`) | `qwen-image-2.1-turbo-Q4_K_M.gguf` | Default DiT denoiser (balanced quality/VRAM) |
-| `model-q3kxl` | `models/` (`MODELS_DIR`) | `qwen-image-2.1-turbo-Q3_K_XL.gguf` | Compact DiT denoiser for ultra-low VRAM |
+| `model-q6k` | `models/` (`MODELS_DIR`) | `qwen-image-2.1-turbo-Q6_K.gguf` | Default DiT denoiser (Q6_K high fidelity) |
 | `llm` | `models/` (`MODELS_DIR`) | `Qwen3-VL-8B-Instruct-Q4_K_M.gguf` | Multimodal text encoder |
 | `mmproj` | `models/` (`MODELS_DIR`) | `mmproj-Qwen3-VL-8B-Instruct-F16.gguf` | Vision projector for editing & multi-reference |
 | `vae` | `models/` (`MODELS_DIR`) | `qwen_image_2.1_vae_bf16.safetensors` | Qwen-Image-2.1 VAE |
-| `upscalers` | `models/upscalers/` (`UPSCALERS_DIR`) | `4x_NMKD-Siax_200k.pth` | Default photo-balanced 4x ESRGAN upscaler |
-| `upscalers` | `models/upscalers/` (`UPSCALERS_DIR`) | `RealESRGAN_x4plus.pth` | General photographic 4x ESRGAN upscaler |
-| `upscalers` | `models/upscalers/` (`UPSCALERS_DIR`) | `4x-UltraSharp.pth` | Crisp detail / anime 4x ESRGAN upscaler |
-| `upscalers` | `models/upscalers/` (`UPSCALERS_DIR`) | `RealESRGAN_x2plus.pth` | Lightweight 2x ESRGAN upscaler |
+| `upscalers` | `models/upscalers/` (`UPSCALERS_DIR`) | `4xLSDIRplus.safetensors` | Default 4x RRDBNet upscaler (large environments, landscapes, 3D-to-photo) |
+| `upscalers` | `models/upscalers/` (`UPSCALERS_DIR`) | `4xNomos8kSC.safetensors` | 4x RRDBNet upscaler (close-up textures, portraits, cosplay, fine detail) |
 | `sd-cpp` | `bin/stable-diffusion.cpp/` (`SD_BIN_DIR`) | `sd-cli(.exe)`, `sd-server(.exe)` | `stable-diffusion.cpp` inference & upscale binaries |
 
 </details>

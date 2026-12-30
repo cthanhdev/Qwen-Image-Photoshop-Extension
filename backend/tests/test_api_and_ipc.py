@@ -109,8 +109,8 @@ def _make_settings(tmp_path: Path) -> AppSettings:
         work_dir=tmp_path / "work",
         presets_dir=presets_dir,
         hardware_profile="ultra_low",
-        default_model_preset="qwen-image-2.1-turbo-q4km",
-        default_upscaler_preset="4x-nmkd-siax-200k",
+        default_model_preset="qwen-image-2.1-turbo-q6k",
+        default_upscaler_preset="4x-lsdir-plus",
         sd_server_idle_unload_sec=60,
     )
 
@@ -159,7 +159,7 @@ def test_http_endpoints_full_two_stage_workflow(tmp_path: Path) -> None:
         r_presets = client.get("/presets")
         assert r_presets.status_code == 200
         model_ids = [m["id"] for m in r_presets.json()["models"]]
-        assert "qwen-image-2.1-turbo-q4km" in model_ids
+        assert "qwen-image-2.1-turbo-q6k" in model_ids
 
         r_plan = client.post(
             "/plan",
@@ -265,14 +265,14 @@ def test_zone3_triggers_alpha_safe_upscale(tmp_path: Path) -> None:
                 "local_mask_path": str(mask_path),
                 "global_overview_path": str(overview_path),
                 "num_candidates": 1,
-                "vram_safety_cap": True,
+                "render_tier": "1K",
             },
         )
         assert r_draft.status_code == 200
         draft = r_draft.json()
         assert draft["plan"]["zone"] == "zone3_cap_and_upscale"
         assert draft["plan"]["needs_upscale"] is True
-        assert draft["plan"]["vram_safety_cap_applied"] is True
+        assert draft["plan"]["tier"] == "1K"
 
         r_final = client.post(
             "/jobs/final",
@@ -881,12 +881,12 @@ def test_final_auto_recovers_from_cuda_oom_to_safe_tier(tmp_path: Path) -> None:
         final = r_final.json()
         assert final["status"] == "completed"
         assert final["upscaled"] is True
-        assert final["plan"]["tier"] == "1K"
-        assert final["plan"]["vram_safety_cap_applied"] is True
+        assert final["plan"]["tier"] == "1.5K"
+        assert final["plan"]["vram_safety_cap_applied"] is False
         assert final["width"] == w and final["height"] == h
         assert len(runner.generation_calls) == 2
-        assert max(runner.generation_calls[0].width, runner.generation_calls[0].height) > 1376
-        assert max(runner.generation_calls[1].width, runner.generation_calls[1].height) <= 1376
+        assert max(runner.generation_calls[0].width, runner.generation_calls[0].height) > 2048
+        assert max(runner.generation_calls[1].width, runner.generation_calls[1].height) <= 2048
 
 
 def test_final_tiled_refine_oom_falls_back_to_esrgan_cleanly(tmp_path: Path) -> None:
@@ -933,7 +933,7 @@ def test_final_tiled_refine_oom_falls_back_to_esrgan_cleanly(tmp_path: Path) -> 
                 "local_mask_path": str(mask_path),
                 "num_candidates": 1,
                 "base_padding_ratio": 0.0,
-                "vram_safety_cap": True,
+                "render_tier": "1K",
             },
         )
         assert r_draft.status_code == 200
@@ -993,7 +993,7 @@ def test_modest_upscale_auto_selects_x2plus_and_skips_tiled_refine_below_25mp(
                 "num_candidates": 1,
                 "base_padding_ratio": 0.0,
                 "preserve_rgba": None,
-                "vram_safety_cap": True,
+                "render_tier": "1K",
             },
         )
         assert r_draft.status_code == 200
@@ -1023,7 +1023,132 @@ def test_modest_upscale_auto_selects_x2plus_and_skips_tiled_refine_below_25mp(
         assert final["tiled_refined"] is False
         assert final["preserve_rgba"] is False
         assert len(runner.upscale_calls) == 1
-        assert runner.upscale_calls[0][2] == "realesrgan-x2plus"
+        assert runner.upscale_calls[0][2] == "4x-lsdir-plus"
         assert len(runner.generation_calls) == 1
         assert runner.generation_calls[0].init_image is not None
         assert runner.generation_calls[0].strength == 0.70
+
+
+def test_native_1to1_canvas_snap_and_zero_resample_under_2k(tmp_path: Path) -> None:
+    """A 1600x1600 mask inside 4000x3000 returns 2048x2048 snap_bbox and runs 1:1 with no upscale."""
+    settings = _make_settings(tmp_path)
+    runner = MockSDRunner()
+    app = create_app(settings=settings, runner=runner, start_ipc=False)
+
+    crop_arr = np.full((1600, 1600, 4), [110, 130, 150, 255], dtype=np.uint8)
+    mask_arr = np.zeros((1600, 1600), dtype=np.uint8)
+    mask_arr[300:1300, 300:1300] = 255
+    crop_path = tmp_path / "m1600_crop.png"
+    mask_path = tmp_path / "m1600_mask.png"
+    Image.fromarray(crop_arr, mode="RGBA").save(crop_path)
+    Image.fromarray(mask_arr, mode="L").save(mask_path)
+
+    with TestClient(app) as client:
+        r_plan = client.post(
+            "/plan",
+            json={
+                "mask_w": 1600,
+                "mask_h": 1600,
+                "doc_w": 4000,
+                "doc_h": 3000,
+                "bbox": [1200, 700, 2800, 2300],
+                "padding_ratio": 0.0,
+            },
+        )
+        assert r_plan.status_code == 200
+        plan_body = r_plan.json()
+        assert plan_body["plan"]["tier"] == "2K"
+        assert plan_body["plan"]["needs_upscale"] is False
+        assert plan_body["snap_bbox"] == [976, 476, 3024, 2524]
+
+        r_draft = client.post(
+            "/jobs/draft",
+            json={
+                "mode": "generative_fill",
+                "prompt": "weathered mossy stone",
+                "doc_w": 4000,
+                "doc_h": 3000,
+                "bbox": [1200, 700, 2800, 2300],
+                "local_crop_path": str(crop_path),
+                "local_mask_path": str(mask_path),
+                "num_candidates": 1,
+                "base_padding_ratio": 0.0,
+            },
+        )
+        assert r_draft.status_code == 200
+        draft = r_draft.json()
+        assert draft["plan"]["needs_upscale"] is False
+
+        runner.generation_calls.clear()
+        runner.upscale_calls.clear()
+        r_final = client.post(
+            "/jobs/final",
+            json={
+                "session_id": draft["session_id"],
+                "seed": draft["candidates"][0]["seed"],
+                "edge_blend": False,
+                "mask_expand_px": 0,
+            },
+        )
+        assert r_final.status_code == 200
+        final = r_final.json()
+        assert final["upscaled"] is False
+        assert (final["width"], final["height"]) == (1600, 1600)
+        assert len(runner.upscale_calls) == 0
+        assert (runner.generation_calls[0].width, runner.generation_calls[0].height) == (
+            2048,
+            2048,
+        )
+
+
+def test_custom_tuning_overrides_propagate_through_draft_and_final(tmp_path: Path) -> None:
+    """User-supplied cfg_scale, sampler, inpaint_strength, and global_edit_strength reach SDRunner."""
+    settings = _make_settings(tmp_path)
+    runner = MockSDRunner()
+    app = create_app(settings=settings, runner=runner, start_ipc=False)
+
+    crop_path, mask_path, overview_path = _create_crop_and_mask(tmp_path, 512, 512)
+    with TestClient(app) as client:
+        r_draft = client.post(
+            "/jobs/draft",
+            json={
+                "mode": "generative_fill",
+                "prompt": "clean hair strands",
+                "doc_w": 1024,
+                "doc_h": 1024,
+                "bbox": [100, 100, 612, 612],
+                "local_crop_path": str(crop_path),
+                "local_mask_path": str(mask_path),
+                "global_overview_path": str(overview_path),
+                "num_candidates": 1,
+                "base_padding_ratio": 0.0,
+                "cfg_scale": 1.8,
+                "sampler": "heun",
+                "inpaint_strength": 0.85,
+                "global_edit_strength": 0.60,
+            },
+        )
+        assert r_draft.status_code == 200
+        draft = r_draft.json()
+        d_call = runner.generation_calls[0]
+        assert d_call.cfg_scale == 1.8
+        assert d_call.sampler == "heun"
+        assert d_call.strength == 0.85
+
+        runner.generation_calls.clear()
+        r_final = client.post(
+            "/jobs/final",
+            json={
+                "session_id": draft["session_id"],
+                "seed": draft["candidates"][0]["seed"],
+                "cfg_scale": 2.1,
+                "sampler": "dpm++2m",
+                "inpaint_strength": 0.75,
+                "global_edit_strength": 0.55,
+            },
+        )
+        assert r_final.status_code == 200
+        f_call = runner.generation_calls[0]
+        assert f_call.cfg_scale == 2.1
+        assert f_call.sampler == "dpm++2m"
+        assert f_call.strength == 0.75

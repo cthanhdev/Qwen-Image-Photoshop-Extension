@@ -194,6 +194,49 @@ def unpad_aspect_rgba(
     return exact_fit_rgba(cropped, target_w, target_h)
 
 
+def pad_native_1to1_rgba(
+    img_rgba: ImageInput,
+    target_w: int,
+    target_h: int,
+) -> tuple[np.ndarray, tuple[int, int, int, int]]:
+    """Place an RGBA image 1:1 untouched inside `(target_w, target_h)` using reflect padding."""
+    rgba = load_rgba(img_rgba)
+    src_h, src_w = rgba.shape[:2]
+    if src_w > target_w or src_h > target_h:
+        raise ValueError(
+            f"Source {src_w}x{src_h} exceeds target {target_w}x{target_h} for 1:1 native pad."
+        )
+    pad_left = (target_w - src_w) // 2
+    pad_right = target_w - src_w - pad_left
+    pad_top = (target_h - src_h) // 2
+    pad_bottom = target_h - src_h - pad_top
+    if pad_left == 0 and pad_right == 0 and pad_top == 0 and pad_bottom == 0:
+        return rgba.copy(), (0, 0, src_w, src_h)
+
+    border_mode = (
+        cv2.BORDER_REFLECT_101 if (src_w >= 2 and src_h >= 2) else cv2.BORDER_REPLICATE
+    )
+    padded = cv2.copyMakeBorder(
+        rgba,
+        pad_top,
+        pad_bottom,
+        pad_left,
+        pad_right,
+        borderType=border_mode,
+    )
+    return padded, (pad_left, pad_top, src_w, src_h)
+
+
+def crop_native_1to1_rgba(
+    img_rgba: ImageInput,
+    pad_box: tuple[int, int, int, int],
+) -> np.ndarray:
+    """Slice out the exact 1:1 region defined by `pad_box` with zero resampling."""
+    rgba = load_rgba(img_rgba)
+    pad_left, pad_top, src_w, src_h = pad_box
+    return rgba[pad_top : pad_top + src_h, pad_left : pad_left + src_w].copy()
+
+
 def has_transparency(img_rgba: np.ndarray, threshold: int = 250) -> bool:
     """Return True if an RGBA image contains meaningful transparent pixels."""
     rgba = load_rgba(img_rgba)
@@ -816,6 +859,47 @@ def compute_mask_coverage(mask_alpha: ImageInput) -> float:
     return float(np.count_nonzero(mask > 0)) / float(max(1, mask.size))
 
 
+_INPLACE_RETOUCH_RE = re.compile(
+    r"\b(?:"
+    r"smooth|iron|steam|wrinkle\w*|crease\w*|crumpled|"
+    r"flyaway\w*|frizzy|groom|tidy|stray\s+hair\w*|"
+    r"highlight\w*|gloss\w*|sheen|"
+    r"ribbon\w*|bow\w*|"
+    r"guide\s+line\w*|sketch\s+stroke\w*|painted\s+line\w*|along\s+the\s+[\w\s]{0,20}line\w*|"
+    r"recolor|change\s+color|brighten|darken|enhance|upgrade"
+    r")\b|làm\s*mịn|tóc\s*con|ruy\s*băng|đường\s*line",
+    re.IGNORECASE,
+)
+
+_OBJECT_REMOVAL_LEAD_RE = re.compile(
+    r"^(?:completely\s+|cleanly\s+|seamlessly\s+)?(?:remove|erase|delete|clear|eliminate|xóa|xoa)\b",
+    re.IGNORECASE,
+)
+
+_OBJECT_REMOVAL_PHRASE_RE = re.compile(
+    r"\b(?:remove|erase|delete)\s+(?:the\s+|all\s+|this\s+|any\s+|unwanted\s+)?"
+    r"(?:object|person|people|pole|post|lamp|sign|wire|cable|trash|clutter|background|bystander|text|watermark)\b",
+    re.IGNORECASE,
+)
+
+
+def is_inplace_retouch_intent(prompt: str) -> bool:
+    """Return True when the prompt modifies visible subject/clothing/hair/line details in place."""
+    if not prompt or not prompt.strip():
+        return False
+    return bool(_INPLACE_RETOUCH_RE.search(prompt))
+
+
+def is_object_removal_prompt(prompt: str) -> bool:
+    """Return True when the prompt requests deleting/removing an object rather than retouching."""
+    if is_remove_intent(prompt):
+        return True
+    if is_inplace_retouch_intent(prompt):
+        return False
+    text = prompt.strip()
+    return bool(_OBJECT_REMOVAL_LEAD_RE.search(text) or _OBJECT_REMOVAL_PHRASE_RE.search(text))
+
+
 def resolve_mask_context_mode(
     requested_mode: str | None,
     mask_coverage: float,
@@ -827,7 +911,13 @@ def resolve_mask_context_mode(
         return "preserve_scene"
     if norm == "gray_hole":
         return "gray_hole"
-    if float(mask_coverage) >= _LARGE_MASK_COVERAGE_THRESHOLD and not is_remove_intent(prompt):
+    if is_inplace_retouch_intent(prompt):
+        return "preserve_scene"
+    if is_object_removal_prompt(prompt):
+        if is_remove_intent(prompt) or float(mask_coverage) < 0.70:
+            return "gray_hole"
+        return "preserve_scene"
+    if float(mask_coverage) >= _LARGE_MASK_COVERAGE_THRESHOLD:
         return "preserve_scene"
     return "gray_hole"
 
@@ -1408,6 +1498,81 @@ def prepare_inpaint_mask_and_init(
     return init_path, mask_path, masked_ref_path
 
 
+def prepare_inpaint_mask_and_init_1to1(
+    local_crop_path: Path | str,
+    local_mask_path: Path | str,
+    target_w: int,
+    target_h: int,
+    out_dir: Path | str,
+    prefix: str = "render",
+    mask_expand_px: int = 0,
+    soft_ref_edge_sigma: float = 0.0,
+) -> tuple[Path, Path, Path, tuple[int, int, int, int]]:
+    """Prepare 1:1 zero-resample init, `L` mask (0 in border), and gray-hole ref padded to target."""
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    init_src = load_rgba(local_crop_path)
+    src_h, src_w = init_src.shape[:2]
+    init_rgba, pad_box = pad_native_1to1_rgba(init_src, target_w, target_h)
+    pad_left, pad_top, _, _ = pad_box
+    pad_right = target_w - src_w - pad_left
+    pad_bottom = target_h - src_h - pad_top
+
+    init_path = out / f"{prefix}_init.png"
+    save_rgba(init_rgba, init_path)
+
+    mask_native = load_mask(local_mask_path, target_size=(src_w, src_h))
+    if int(mask_expand_px) > 0:
+        mask_native = dilate_mask_outward(mask_native, int(mask_expand_px))
+    if pad_left == 0 and pad_right == 0 and pad_top == 0 and pad_bottom == 0:
+        mask_l = mask_native
+    else:
+        mask_l = cv2.copyMakeBorder(
+            mask_native,
+            pad_top,
+            pad_bottom,
+            pad_left,
+            pad_right,
+            borderType=cv2.BORDER_CONSTANT,
+            value=0,
+        )
+    mask_path = out / f"{prefix}_mask_l.png"
+    Image.fromarray(mask_l, mode="L").save(mask_path, format="PNG")
+
+    if float(soft_ref_edge_sigma) > 0.0:
+        blend_2d = np.clip(
+            cv2.GaussianBlur(
+                mask_l.astype(np.float32) / 255.0,
+                (0, 0),
+                sigmaX=float(soft_ref_edge_sigma),
+            ),
+            0.0,
+            1.0,
+        )
+    else:
+        blend_2d = mask_l.astype(np.float32) / 255.0
+    blend = blend_2d[:, :, None]
+    gray_rgb = np.full((target_h, target_w, 3), 128.0, dtype=np.float32)
+    orig_rgb = init_rgba[:, :, :3].astype(np.float32)
+    orig_alpha = init_rgba[:, :, 3].astype(np.float32)
+
+    masked_ref_rgba = init_rgba.copy()
+    masked_ref_rgba[:, :, :3] = np.clip(
+        np.round(orig_rgb * (1.0 - blend) + gray_rgb * blend), 0, 255
+    ).astype(np.uint8)
+    masked_ref_rgba[:, :, 3] = np.clip(
+        np.round(orig_alpha * (1.0 - blend_2d) + 255.0 * blend_2d), 0, 255
+    ).astype(np.uint8)
+    if float(soft_ref_edge_sigma) <= 0.0:
+        untouched = mask_l == 0
+        masked_ref_rgba[untouched] = init_rgba[untouched]
+
+    masked_ref_path = out / f"{prefix}_ref_masked.png"
+    save_rgba(masked_ref_rgba, masked_ref_path)
+    return init_path, mask_path, masked_ref_path, pad_box
+
+
 _NEGATIVE_BLOCK_RE = re.compile(
     r"(?:\r?\n|\s|^)(?:负面要求|负面提示词|反向提示词|negative\s*prompts?|negative\s*requirements?)\s*[:：].*$",
     re.IGNORECASE | re.DOTALL,
@@ -1561,19 +1726,20 @@ def wrap_prompt_with_context(
                 )
     elif has_scene_preserve_mask:
         if native_prompt_boost:
-            parts.append(
-                f"Edit <image1>: modify only the masked regions as requested while preserving "
-                "the original scene geometry, perspective, ambient lighting, color grading, and "
-                f"all unmasked regions completely identical. {base}"
-                if base
-                else "Edit <image1>: cleanly reconstruct the masked regions while preserving "
-                "the original scene geometry, perspective, lighting, and all unmasked regions "
-                "completely identical."
-            )
+            if base:
+                sep = "" if base[-1] in ".!?" else "."
+                parts.append(
+                    f"Edit <image1>: {base}{sep} Keep surrounding framing, subject identity, "
+                    "and scene lighting natural and consistent."
+                )
+            else:
+                parts.append(
+                    "Edit <image1>: cleanly reconstruct the masked regions while keeping "
+                    "surrounding framing, geometry, and lighting consistent."
+                )
         else:
             parts.append(
-                f"Edit <image1>: modify only the masked regions while keeping all unmasked "
-                f"regions unchanged. {base}"
+                f"Edit <image1>: {base}"
                 if base
                 else "Edit <image1>: modify only the masked regions while keeping all unmasked "
                 "regions unchanged."

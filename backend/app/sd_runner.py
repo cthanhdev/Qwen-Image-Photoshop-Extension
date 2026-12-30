@@ -87,6 +87,8 @@ class GenerationRequest(BaseModel):
     init_image: Path | None = None
     mask_image: Path | None = None
     strength: float | None = None
+    cfg_scale: float | None = None
+    sampler: str | None = None
 
 
 class SDRunner:
@@ -124,6 +126,13 @@ class SDRunner:
         sigmas = preset.draft_sigmas if (req.is_draft and preset.draft_sigmas) else preset.sigmas
         formatted_prompt = self._format_prompt(req.prompt, preset, req.preserve_rgba)
 
+        effective_cfg = req.cfg_scale if req.cfg_scale is not None else preset.cfg_scale
+        effective_sampler = (
+            req.sampler.strip()
+            if (req.sampler and req.sampler.strip())
+            else preset.sampler
+        )
+
         cmd: list[str] = [
             str(self._cli_binary()),
             "--diffusion-model",
@@ -143,9 +152,9 @@ class SDRunner:
             "--steps",
             str(req.steps),
             "--cfg-scale",
-            str(preset.cfg_scale),
+            str(effective_cfg),
             "--sampling-method",
-            preset.sampler,
+            effective_sampler,
             "-s",
             str(req.seed),
         ]

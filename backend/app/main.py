@@ -31,14 +31,17 @@ from .image_pipeline import (
     compute_mask_coverage,
     compute_spatial_hint,
     compute_tile_grid,
+    crop_native_1to1_rgba,
     detect_disjoint_mask_islands,
     exact_fit_rgba,
     has_transparency,
     load_mask,
     load_rgba,
+    pad_native_1to1_rgba,
     pad_to_aspect_rgba,
     prepare_global_overview,
     prepare_inpaint_mask_and_init,
+    prepare_inpaint_mask_and_init_1to1,
     resolve_inference_expand_px,
     resolve_mask_context_mode,
     resolve_mask_expand_px,
@@ -49,7 +52,13 @@ from .image_pipeline import (
     wrap_prompt_with_context,
 )
 from .ipc_watcher import FileIPCWatcher
-from .planner import ResolutionPlan, get_supported_render_tiers, plan_resolution
+from .planner import (
+    ResolutionPlan,
+    compute_canvas_snap_bbox,
+    get_supported_render_tiers,
+    next_lower_tier,
+    plan_resolution,
+)
 from .presets import ModelPreset, PresetRegistry, UpscalerPreset
 from .schemas import (
     CancelJobResponse,
@@ -491,7 +500,6 @@ class BackendService:
         """Compute the mask-driven 4-tier resolution plan, spatial hint, and RGBA state."""
         _, profile = self._get_hardware_and_profile(req.hardware_profile)
         preset = self._get_model_preset(req.model_preset_id)
-        vram_cap = self._effective_vram_safety_cap(req.vram_safety_cap)
         res_plan = plan_resolution(
             mask_w=req.mask_w,
             mask_h=req.mask_h,
@@ -501,8 +509,8 @@ class BackendService:
             base_padding_ratio=req.base_padding_ratio,
             final_steps=req.final_steps or preset.steps,
             draft_steps=req.draft_steps or preset.draft_steps,
-            vram_safety_cap=vram_cap,
             draft_tier=req.draft_tier,
+            render_tier=req.render_tier,
         )
         spatial_hint = (
             compute_spatial_hint(req.bbox, req.doc_w, req.doc_h) if req.bbox else ""
@@ -512,7 +520,16 @@ class BackendService:
             explicit_override=req.preserve_rgba,
             local_crop_path=req.local_crop_path,
         )
-        effective_max_dim = profile.vram_safety_max_dim if vram_cap else profile.max_render_dim
+        effective_max_dim = profile.max_render_dim
+        snap_bbox: list[int] | None = None
+        if not res_plan.needs_upscale and req.bbox is not None:
+            snap_bbox = compute_canvas_snap_bbox(
+                req.bbox.as_list(),
+                req.doc_w,
+                req.doc_h,
+                res_plan.final_w,
+                res_plan.final_h,
+            )
         return PlanResponse(
             plan=res_plan.model_dump(),
             spatial_hint=spatial_hint,
@@ -520,6 +537,7 @@ class BackendService:
             preserve_rgba=preserve,
             profile_name=profile.name,
             max_render_dim=effective_max_dim,
+            snap_bbox=snap_bbox,
         )
 
     def run_draft(self, req: DraftRequest) -> DraftResponse:
@@ -554,8 +572,8 @@ class BackendService:
                     base_padding_ratio=0.0,
                     final_steps=req.final_steps or preset.steps,
                     draft_steps=req.draft_steps or preset.draft_steps,
-                    vram_safety_cap=self._effective_vram_safety_cap(req.vram_safety_cap),
                     draft_tier=req.draft_tier,
+                    render_tier=req.render_tier,
                 )
                 spatial_hint = ""
                 effective_preserve_rgba = bool(
@@ -611,8 +629,8 @@ class BackendService:
                     base_padding_ratio=plan_padding_ratio,
                     final_steps=req.final_steps or preset.steps,
                     draft_steps=req.draft_steps or preset.draft_steps,
-                    vram_safety_cap=self._effective_vram_safety_cap(req.vram_safety_cap),
                     draft_tier=req.draft_tier,
+                    render_tier=req.render_tier,
                 )
 
                 spatial_hint = (
@@ -717,7 +735,7 @@ class BackendService:
                     if overview_clean is not None:
                         draft_ref_images.append(overview_clean)
                     draft_ref_images.extend(extra_refs)
-                    draft_strength = 1.0
+                    draft_strength = req.inpaint_strength
                 elif req.mode == "global_edit" and resolved_crop is not None and resolved_crop.is_file():
                     draft_global_init = session_dir / "conditioning" / "draft_global_init.png"
                     padded_draft, _ = pad_to_aspect_rgba(
@@ -827,6 +845,8 @@ class BackendService:
                     init_image=draft_init_path,
                     mask_image=draft_mask_path,
                     strength=draft_strength,
+                    cfg_scale=req.cfg_scale,
+                    sampler=req.sampler,
                 )
 
                 base_step = idx * res_plan.draft_steps
@@ -961,6 +981,11 @@ class BackendService:
                 "mask_expand_px": effective_mask_expand_px,
                 "requested_mask_expand_px": req.mask_expand_px,
                 "smooth_edge": bool(req.smooth_edge),
+                "render_tier": req.render_tier,
+                "cfg_scale": req.cfg_scale,
+                "sampler": req.sampler,
+                "inpaint_strength": req.inpaint_strength,
+                "global_edit_strength": req.global_edit_strength,
                 "spatial_hint": spatial_hint,
                 "plan": res_plan.model_dump(),
                 "context_before_path": str(context_before_path) if context_before_path is not None else None,
@@ -1037,8 +1062,19 @@ class BackendService:
             self._update_job(job_id, status="running", message="Preparing full-quality render")
             _, profile = self._get_hardware_and_profile(req.hardware_profile)
             preset = self._get_model_preset(session_data.get("model_preset_id"))
+            effective_cfg = (
+                req.cfg_scale
+                if req.cfg_scale is not None
+                else session_data.get("cfg_scale")
+            )
+            effective_sampler = req.sampler or session_data.get("sampler")
             res_plan = ResolutionPlan.model_validate(session_data["plan"])
-            if req.vram_safety_cap is not None and bool(req.vram_safety_cap) != res_plan.vram_safety_cap_applied:
+            effective_render_tier = (
+                req.render_tier
+                if req.render_tier != "auto"
+                else str(session_data.get("render_tier", "auto"))
+            )
+            if effective_render_tier != "auto" and effective_render_tier != res_plan.tier:
                 res_plan = plan_resolution(
                     mask_w=res_plan.crop_w,
                     mask_h=res_plan.crop_h,
@@ -1048,7 +1084,7 @@ class BackendService:
                     base_padding_ratio=0.0,
                     final_steps=req.final_steps or res_plan.final_steps,
                     draft_steps=res_plan.draft_steps,
-                    vram_safety_cap=bool(req.vram_safety_cap),
+                    render_tier=effective_render_tier,  # type: ignore[arg-type]
                 )
 
             mode = str(session_data.get("mode", "generative_fill"))
@@ -1169,6 +1205,7 @@ class BackendService:
             final_init_path: Path | None = None
             final_mask_path: Path | None = None
             global_pad_box: tuple[int, int, int, int] | None = None
+            final_native_pad_box: tuple[int, int, int, int] | None = None
             strength: float | None = None
             prompt_for_ctx = (
                 req.prompt_override
@@ -1193,8 +1230,19 @@ class BackendService:
                 )
                 has_scene_preserve_mask = effective_context_mode == "preserve_scene"
                 use_hole_ref = not has_scene_preserve_mask
-                final_init_path, final_mask_path, final_masked_ref_path = (
-                    prepare_inpaint_mask_and_init(
+                _crop_h, _crop_w = load_rgba(local_crop_path).shape[:2]
+                if (
+                    not res_plan.needs_upscale
+                    and _crop_w <= res_plan.final_w
+                    and _crop_h <= res_plan.final_h
+                    and (_crop_w, _crop_h) != (res_plan.final_w, res_plan.final_h)
+                ):
+                    (
+                        final_init_path,
+                        final_mask_path,
+                        final_masked_ref_path,
+                        final_native_pad_box,
+                    ) = prepare_inpaint_mask_and_init_1to1(
                         local_crop_path=local_crop_path,
                         local_mask_path=local_mask_path,
                         target_w=res_plan.final_w,
@@ -1204,7 +1252,19 @@ class BackendService:
                         mask_expand_px=infer_expand_px,
                         soft_ref_edge_sigma=1.5 if infer_expand_px > 0 else 0.0,
                     )
-                )
+                else:
+                    final_init_path, final_mask_path, final_masked_ref_path = (
+                        prepare_inpaint_mask_and_init(
+                            local_crop_path=local_crop_path,
+                            local_mask_path=local_mask_path,
+                            target_w=res_plan.final_w,
+                            target_h=res_plan.final_h,
+                            out_dir=final_dir / "conditioning",
+                            prefix=f"final_seed_{req.seed}",
+                            mask_expand_px=infer_expand_px,
+                            soft_ref_edge_sigma=1.5 if infer_expand_px > 0 else 0.0,
+                        )
+                    )
                 if has_scene_preserve_mask:
                     final_ref_images.append(final_init_path)
                 else:
@@ -1212,14 +1272,25 @@ class BackendService:
                 if use_overview_ref and overview_path is not None:
                     final_ref_images.append(overview_path)
                 final_ref_images.extend(extra_ref_images)
-                strength = 1.0
+                strength = req.inpaint_strength
             elif mode == "global_edit" and local_crop_path is not None and local_crop_path.is_file():
                 final_global_init = (
                     final_dir / "conditioning" / f"final_seed_{req.seed}_global_init.png"
                 )
-                padded_final, global_pad_box = pad_to_aspect_rgba(
-                    local_crop_path, res_plan.final_w, res_plan.final_h
-                )
+                _g_src = load_rgba(local_crop_path)
+                _g_h, _g_w = _g_src.shape[:2]
+                if (
+                    not res_plan.needs_upscale
+                    and _g_w <= res_plan.final_w
+                    and _g_h <= res_plan.final_h
+                ):
+                    padded_final, final_native_pad_box = pad_native_1to1_rgba(
+                        _g_src, res_plan.final_w, res_plan.final_h
+                    )
+                else:
+                    padded_final, global_pad_box = pad_to_aspect_rgba(
+                        _g_src, res_plan.final_w, res_plan.final_h
+                    )
                 save_rgba(padded_final, final_global_init)
                 final_ref_images.append(final_global_init)
                 if use_overview_ref and overview_path is not None:
@@ -1296,9 +1367,7 @@ class BackendService:
             ):
                 orig_rgba_check = load_rgba(local_crop_path)
                 chk_h, chk_w = orig_rgba_check.shape[:2]
-                max_island_dim = (
-                    profile.vram_safety_max_dim if res_plan.vram_safety_cap_applied else 2048
-                )
+                max_island_dim = 2048
                 islands = detect_disjoint_mask_islands(
                     local_mask_path,
                     padding_ratio=0.35,
@@ -1334,7 +1403,6 @@ class BackendService:
                             base_padding_ratio=0.0,
                             final_steps=final_steps,
                             draft_steps=res_plan.draft_steps,
-                            vram_safety_cap=res_plan.vram_safety_cap_applied,
                         )
                         if not effective_smooth_edge or (
                             preserve_rgba and (req_exp is None or int(req_exp) < 0)
@@ -1410,7 +1478,9 @@ class BackendService:
                             is_draft=False,
                             init_image=sub_init,
                             mask_image=sub_mask_l,
-                            strength=1.0,
+                            strength=req.inpaint_strength,
+                            cfg_scale=effective_cfg,
+                            sampler=effective_sampler,
                         )
                         self._update_job(
                             job_id,
@@ -1463,6 +1533,8 @@ class BackendService:
                     init_image=init_image,
                     mask_image=final_mask_path,
                     strength=strength,
+                    cfg_scale=effective_cfg,
+                    sampler=effective_sampler,
                 )
 
                 self._update_job(
@@ -1490,11 +1562,10 @@ class BackendService:
                         )
                     )
                 except RuntimeError as exc:
-                    if (
-                        not is_vram_oom_error(exc)
-                        or self._is_cancelled(job_id)
-                        or max(res_plan.final_w, res_plan.final_h) <= profile.vram_safety_max_dim
-                    ):
+                    if not is_vram_oom_error(exc) or self._is_cancelled(job_id):
+                        raise
+                    lower_tier = next_lower_tier(res_plan.tier)
+                    if lower_tier is None:
                         raise
                     fallback_plan = plan_resolution(
                         mask_w=res_plan.crop_w,
@@ -1505,8 +1576,7 @@ class BackendService:
                         base_padding_ratio=0.0,
                         final_steps=final_steps,
                         draft_steps=res_plan.draft_steps,
-                        vram_safety_cap=True,
-                        allow_area_relaxation=False,
+                        render_tier=lower_tier,
                     )
                     if (fallback_plan.final_w, fallback_plan.final_h) == (
                         res_plan.final_w,
@@ -1515,7 +1585,7 @@ class BackendService:
                         raise
                     _log_stage(
                         f"VRAM OOM at {res_plan.final_w}x{res_plan.final_h} -> "
-                        f"auto-falling back to safe Tier {fallback_plan.tier} "
+                        f"stepping down to Tier {fallback_plan.tier} "
                         f"({fallback_plan.final_w}x{fallback_plan.final_h})"
                     )
                     self._update_job(
@@ -1524,19 +1594,32 @@ class BackendService:
                         total_steps=final_steps,
                         message=(
                             f"VRAM OOM at {res_plan.final_w}x{res_plan.final_h}; "
-                            f"retrying at safe {fallback_plan.tier} "
+                            f"retrying at Tier {fallback_plan.tier} "
                             f"({fallback_plan.final_w}x{fallback_plan.final_h})..."
                         ),
                     )
                     prev_init_path = final_init_path
+                    final_native_pad_box = None
+                    global_pad_box = None
                     res_plan = fallback_plan
                     if (
                         has_masked_hole_ref
                         and local_crop_path is not None
                         and local_mask_path is not None
                     ):
-                        final_init_path, final_mask_path, final_masked_ref_path = (
-                            prepare_inpaint_mask_and_init(
+                        _fb_h, _fb_w = load_rgba(local_crop_path).shape[:2]
+                        if (
+                            not res_plan.needs_upscale
+                            and _fb_w <= res_plan.final_w
+                            and _fb_h <= res_plan.final_h
+                            and (_fb_w, _fb_h) != (res_plan.final_w, res_plan.final_h)
+                        ):
+                            (
+                                final_init_path,
+                                final_mask_path,
+                                final_masked_ref_path,
+                                final_native_pad_box,
+                            ) = prepare_inpaint_mask_and_init_1to1(
                                 local_crop_path=local_crop_path,
                                 local_mask_path=local_mask_path,
                                 target_w=res_plan.final_w,
@@ -1546,7 +1629,19 @@ class BackendService:
                                 mask_expand_px=infer_expand_px,
                                 soft_ref_edge_sigma=1.5 if infer_expand_px > 0 else 0.0,
                             )
-                        )
+                        else:
+                            final_init_path, final_mask_path, final_masked_ref_path = (
+                                prepare_inpaint_mask_and_init(
+                                    local_crop_path=local_crop_path,
+                                    local_mask_path=local_mask_path,
+                                    target_w=res_plan.final_w,
+                                    target_h=res_plan.final_h,
+                                    out_dir=final_dir / "conditioning",
+                                    prefix=f"final_seed_{req.seed}_safe",
+                                    mask_expand_px=infer_expand_px,
+                                    soft_ref_edge_sigma=1.5 if infer_expand_px > 0 else 0.0,
+                                )
+                            )
                         final_ref_images = [
                             final_init_path
                             if has_scene_preserve_mask
@@ -1565,9 +1660,20 @@ class BackendService:
                         final_global_safe = (
                             final_dir / "conditioning" / f"final_seed_{req.seed}_global_safe.png"
                         )
-                        padded_safe, global_pad_box = pad_to_aspect_rgba(
-                            local_crop_path, res_plan.final_w, res_plan.final_h
-                        )
+                        _g_fb = load_rgba(local_crop_path)
+                        _g_fb_h, _g_fb_w = _g_fb.shape[:2]
+                        if (
+                            not res_plan.needs_upscale
+                            and _g_fb_w <= res_plan.final_w
+                            and _g_fb_h <= res_plan.final_h
+                        ):
+                            padded_safe, final_native_pad_box = pad_native_1to1_rgba(
+                                _g_fb, res_plan.final_w, res_plan.final_h
+                            )
+                        else:
+                            padded_safe, global_pad_box = pad_to_aspect_rgba(
+                                _g_fb, res_plan.final_w, res_plan.final_h
+                            )
                         save_rgba(padded_safe, final_global_safe)
                         final_init_path = final_global_safe
                         final_ref_images = [final_global_safe]
@@ -1589,6 +1695,8 @@ class BackendService:
                         init_image=init_image,
                         mask_image=final_mask_path,
                         strength=strength,
+                        cfg_scale=effective_cfg,
+                        sampler=effective_sampler,
                     )
                     raw_result_path = Path(
                         self.runner.run_generation(
@@ -1614,7 +1722,9 @@ class BackendService:
                     target_h = res_plan.crop_h
 
                 gen_rgba = load_rgba(raw_result_path)
-                if global_pad_box is not None:
+                if final_native_pad_box is not None:
+                    gen_rgba = crop_native_1to1_rgba(gen_rgba, final_native_pad_box)
+                elif global_pad_box is not None:
                     if res_plan.needs_upscale:
                         pl, pt, sw, sh = global_pad_box
                         gen_rgba = gen_rgba[pt : pt + sh, pl : pl + sw]
@@ -1624,26 +1734,6 @@ class BackendService:
                     upscaler = self._get_upscaler_preset(
                         req.upscaler_preset_id or session_data.get("upscaler_preset_id")
                     )
-                    if (
-                        res_plan.upscale_factor <= 1.8
-                        and upscaler.scale >= 4
-                        and (
-                            req.upscaler_preset_id is None
-                            or req.upscaler_preset_id == self.settings.default_upscaler_preset
-                        )
-                    ):
-                        try:
-                            x2_upscaler = self.registry.get_upscaler("realesrgan-x2plus")
-                        except KeyError:
-                            x2_upscaler = None
-                        if x2_upscaler is not None and (
-                            (self.settings.upscalers_dir / x2_upscaler.filename).is_file()
-                            or not (self.settings.upscalers_dir / upscaler.filename).is_file()
-                        ):
-                            _log_stage(
-                                f"UPSCALE AUTO-2X modest factor={res_plan.upscale_factor:.2f} -> {x2_upscaler.id}"
-                            )
-                            upscaler = x2_upscaler
                     _log_stage(
                         f"UPSCALE START model={upscaler.id} -> {target_w}x{target_h}"
                     )
@@ -1734,6 +1824,8 @@ class BackendService:
                                         init_image=tile_in,
                                         mask_image=None,
                                         strength=req.tiled_refine_strength,
+                                        cfg_scale=effective_cfg,
+                                        sampler=effective_sampler,
                                     )
                                     _log_stage(
                                         f"TILED-REFINE {t_idx + 1}/{len(tiles)} box=({tx1},{ty1},{tx2},{ty2}) render={rw}x{rh}"

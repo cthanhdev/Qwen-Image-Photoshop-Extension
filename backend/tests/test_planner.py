@@ -12,7 +12,13 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from backend.app.hardware import resolve_profile
-from backend.app.planner import get_supported_render_tiers, plan_resolution, snap_multiple
+from backend.app.planner import (
+    compute_canvas_snap_bbox,
+    get_supported_render_tiers,
+    next_lower_tier,
+    plan_resolution,
+    snap_multiple,
+)
 
 
 def test_snap_multiple_aligns_and_enforces_minimum() -> None:
@@ -89,7 +95,7 @@ def test_intermediate_masks_step_up_to_next_tier_and_downscale() -> None:
     assert (p_15k.final_w, p_15k.final_h) == (1536, 1536)
     assert p_15k.downscale_fit is True
     assert p_15k.needs_upscale is False
-    assert p_15k.vram_warning is not None
+    assert p_15k.vram_warning is None
 
     p_2k = plan_resolution(
         mask_w=1600, mask_h=1600, doc_w=4000, doc_h=4000, profile=profile, base_padding_ratio=0.0
@@ -98,7 +104,7 @@ def test_intermediate_masks_step_up_to_next_tier_and_downscale() -> None:
     assert (p_2k.final_w, p_2k.final_h) == (2048, 2048)
     assert p_2k.downscale_fit is True
     assert p_2k.needs_upscale is False
-    assert p_2k.vram_warning is not None
+    assert p_2k.vram_warning is None
     assert p_2k.vram_safety_cap_applied is False
 
 
@@ -147,16 +153,58 @@ def test_only_masks_exceeding_model_2k_trigger_upscale_by_default() -> None:
     assert low_plan.downscale_fit is False
     assert (low_plan.final_w, low_plan.final_h) == (2400, 1792)
     assert low_plan.upscale_factor > 1.0
-    assert low_plan.vram_warning is not None
+    assert low_plan.vram_warning is None
 
-    # Default mode is 100% mask-driven: ultra_low and high pick identical 2K dimensions!
+    # Mode is 100% hardware-agnostic and mask-driven: ultra_low and high pick identical 2K dimensions.
     assert (low_plan.final_w, low_plan.final_h) == (high_plan.final_w, high_plan.final_h)
     assert low_plan.upscale_factor == high_plan.upscale_factor
     assert high_plan.vram_warning is None
 
 
-def test_opt_in_vram_safety_cap_restricts_low_vram_tier() -> None:
-    capped = plan_resolution(
+def test_explicit_render_tier_overrides_auto_selection() -> None:
+    profile = resolve_profile("ultra_low")
+
+    forced_1k = plan_resolution(
+        mask_w=1600,
+        mask_h=1600,
+        doc_w=4000,
+        doc_h=4000,
+        profile=profile,
+        base_padding_ratio=0.0,
+        render_tier="1K",
+    )
+    assert forced_1k.tier == "1K"
+    assert (forced_1k.final_w, forced_1k.final_h) == (1024, 1024)
+    assert forced_1k.zone == "zone3_cap_and_upscale"
+    assert forced_1k.needs_upscale is True
+    assert forced_1k.vram_safety_cap_applied is False
+    assert forced_1k.vram_warning is None
+
+    forced_2k = plan_resolution(
+        mask_w=800,
+        mask_h=800,
+        doc_w=4000,
+        doc_h=4000,
+        profile=profile,
+        base_padding_ratio=0.0,
+        render_tier="2K",
+    )
+    assert forced_2k.tier == "2K"
+    assert (forced_2k.final_w, forced_2k.final_h) == (2048, 2048)
+    assert forced_2k.zone == "zone2_native"
+    assert forced_2k.downscale_fit is True
+    assert forced_2k.needs_upscale is False
+
+
+def test_next_lower_tier_steps_down_one_tier_at_a_time() -> None:
+    assert next_lower_tier("2K") == "1.5K"
+    assert next_lower_tier("1.5K") == "1K"
+    assert next_lower_tier("1K") == "0.5K"
+    assert next_lower_tier("0.5K") is None
+
+
+def test_legacy_vram_safety_cap_arg_does_not_throttle() -> None:
+    plan = plan_resolution(
         mask_w=1600,
         mask_h=1600,
         doc_w=4000,
@@ -165,44 +213,10 @@ def test_opt_in_vram_safety_cap_restricts_low_vram_tier() -> None:
         base_padding_ratio=0.0,
         vram_safety_cap=True,
     )
-    assert capped.tier == "1K"
-    assert (capped.final_w, capped.final_h) == (1024, 1024)
-    assert capped.zone == "zone3_cap_and_upscale"
-    assert capped.needs_upscale is True
-    assert capped.vram_safety_cap_applied is True
-    assert capped.vram_warning is None
-
-
-def test_vram_safety_cap_allows_ultrawide_15mp_native_without_upscale() -> None:
-    relaxed = plan_resolution(
-        mask_w=1920,
-        mask_h=804,
-        doc_w=1920,
-        doc_h=804,
-        profile=resolve_profile("ultra_low"),
-        base_padding_ratio=0.0,
-        vram_safety_cap=True,
-    )
-    assert relaxed.tier == "1.5K"
-    assert (relaxed.final_w, relaxed.final_h) == (1920, 800)
-    assert relaxed.zone == "zone2_native"
-    assert relaxed.needs_upscale is False
-    assert relaxed.vram_safety_cap_applied is True
-
-    strict = plan_resolution(
-        mask_w=1920,
-        mask_h=804,
-        doc_w=1920,
-        doc_h=804,
-        profile=resolve_profile("ultra_low"),
-        base_padding_ratio=0.0,
-        vram_safety_cap=True,
-        allow_area_relaxation=False,
-    )
-    assert strict.tier == "1K"
-    assert (strict.final_w, strict.final_h) == (1376, 576)
-    assert strict.zone == "zone3_cap_and_upscale"
-    assert strict.needs_upscale is True
+    assert plan.tier == "2K"
+    assert (plan.final_w, plan.final_h) == (2048, 2048)
+    assert plan.vram_safety_cap_applied is False
+    assert plan.vram_warning is None
 
 
 def test_skip_global_overview_when_mask_covers_70_percent() -> None:
@@ -227,3 +241,18 @@ def test_plan_resolution_rejects_non_positive_dims() -> None:
         plan_resolution(0, 100, 1000, 1000, profile)
     with pytest.raises(ValueError):
         plan_resolution(100, 100, 0, 1000, profile)
+
+
+def test_compute_canvas_snap_bbox_centered_edge_and_small_doc() -> None:
+    # Centered expansion: 1600x1600 mask inside 4000x3000 -> 2048x2048 centered box.
+    centered = compute_canvas_snap_bbox([1200, 700, 2800, 2300], 4000, 3000, 2048, 2048)
+    assert (centered[2] - centered[0], centered[3] - centered[1]) == (2048, 2048)
+    assert centered == [976, 476, 3024, 2524]
+
+    # Edge-clamped shift when mask touches top-left corner (0, 0).
+    edge = compute_canvas_snap_bbox([0, 0, 1600, 1600], 4000, 3000, 2048, 2048)
+    assert edge == [0, 0, 2048, 2048]
+
+    # Small document smaller than bucket clamps strictly to [0, doc_w] x [0, doc_h].
+    small_doc = compute_canvas_snap_bbox([100, 100, 1500, 1100], 1600, 1200, 1792, 1344)
+    assert small_doc == [0, 0, 1600, 1200]

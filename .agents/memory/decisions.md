@@ -249,3 +249,45 @@
   2. Switch B2 area-aware relaxation in `backend/app/planner.py` from `_snap_ceil` to nearest `snap_multiple` (e.g. `1920x804 -> 1920x800` instead of `1920x832`).
   3. Add `global_edit_strength: float = 0.70` to `DraftRequest`/`FinalRequest` (`backend/app/schemas.py`) and wire `global_edit` in `backend/app/main.py` to pass the reflect-padded `init_image` + `strength` (for both Draft, Final, and OOM fallback), then unpad/crop output back to exact aspect-matched pixels before upscaling/saving.
 - **Rationale**: Eliminates the ~3.4% vertical stretch and `+7.58 px` shift measured via ECC on `5f5a7311e43a` (`1920x832 -> 1920x804`), locks pixel-accurate geometry in `global_edit`, and suppresses residual diffusion noise on flat regions (sky/walls).
+
+## DEC-036: Modern BasicSR RRDBNet 4x Upscaler Lineup (`4xLSDIRplus` + `4xNomos8kSC`) & `tile_size=256`
+- **Status**: Accepted
+- **Decision**:
+  1. Replace legacy-pickle ESRGAN upscalers (`4x_NMKD-Siax_200k.pth`, `4x-UltraSharp.pth`) and unsupported 2x pixel-unshuffle (`RealESRGAN_x2plus.pth`) with a focused 2-model lineup of modern BasicSR `RRDBNet` 4x `.safetensors` weights:
+     - **`4x-lsdir-plus`** (`4xLSDIRplus.safetensors`, default) for large environments, landscapes, architecture, and 3D-to-photo scenes.
+     - **`4x-nomos8k-sc`** (`4xNomos8kSC.safetensors`) for close-up textures, portraits, cosplay, fabric, and fine surface detail.
+  2. Raise `tile_size` from `128` to `256` across both presets and remove the `realesrgan-x2plus` auto-selection branch in `backend/app/main.py` (which failed with `unsupported image upscaler weights` in `stable-diffusion.cpp`).
+- **Rationale**: Live A/B testing under `stable-diffusion.cpp` (`f16` upscaler path) showed both legacy-pickle models generated dense horizontal/vertical grid and overlapping brick artifacts regardless of tile size, and `RealESRGAN_x2plus` failed to load altogether, whereas both `4xLSDIRplus.safetensors` and `4xNomos8kSC.safetensors` produced clean, artifact-free outputs at ~2.4x faster speed with `tile_size=256`.
+
+## DEC-037: Hardware-Agnostic Mask-Driven Quality & Manual `Render Quality` Selector (Supersedes `vram_safety_cap` Throttling in DEC-014/DEC-033/DEC-034)
+- **Status**: Accepted
+- **Decision**:
+  1. Remove all hardware-based resolution capping and `vram_warning` generation in `backend/app/planner.py` (`plan_resolution`), `backend/app/main.py`, and the CEP panel (`vramSafetyCapToggle` and `vramWarningBanner`). Keep `vram_safety_cap` as a harmless legacy optional schema field for API compatibility.
+  2. Add user-controlled `render_tier` (`"auto" | "0.5K" | "1K" | "1.5K" | "2K"`, persisted via `localStorage` as `qwen_render_tier`) in `PlanRequest`, `DraftRequest`, `FinalRequest`, and the CEP **Mask & Quality** section (`renderTierSelect`). Default `"auto"` scales purely by mask size up to full native `2K` across all hardware profiles.
+  3. Replace the Pass 1 OOM jump-to-1K fallback in `backend/app/main.py` with a single-tier step-down helper `next_lower_tier` (`2K -> 1.5K -> 1K -> 0.5K`).
+- **Rationale**: Gives users full manual control over quality vs. speed directly from the panel while unlocking the model's full native `2K` capability by default (verified live without OOM on 4 GB VRAM systems).
+
+## DEC-038: 1:1 Native Canvas-Snap & Zero-Resample Pad/Crop for Sub-2K Masks
+- **Status**: Accepted
+- **Decision**:
+  1. **Layer 1 (Photoshop Canvas-Snap)**: Add `compute_canvas_snap_bbox` in `backend/app/planner.py` (exposed via `PlanResponse.snap_bbox`) to expand masked crops `<= 2K` outward 1:1 on the real document canvas to exact native bucket dimensions (`0.5K`/`1K`/`1.5K`/`2K`), shifting inside `[0, doc_w] x [0, doc_h]` near edges. Pass `snap_bbox` as optional `overrideBbox` into `QwenHost.exportDualViewAssets(...)`.
+  2. **Layer 2 (Backend 1:1 Reflect-Pad + Exact Crop)**: Add `pad_native_1to1_rgba`, `crop_native_1to1_rgba`, and `prepare_inpaint_mask_and_init_1to1` in `backend/app/image_pipeline.py` so any `not needs_upscale` input still smaller than the native bucket is padded 1:1 untouched with `BORDER_REFLECT_101` (`mask=0` on padded border), rendered at exact bucket pixels, and cropped back out 1:1 with zero resampling in `backend/app/main.py` (including `global_edit` and OOM fallback paths).
+- **Rationale**: Eliminates double resampling (upscale-input + downscale-output) for intermediate masks under `2K`, preserves 1:1 pixel sharpness/grain, reduces aspect-ratio distortion to `0%`, and provides free real surrounding context at zero extra GPU cost.
+
+## DEC-039: Model & Adherence Tuning Panel (Locked Defaults) and 7 Quick Prompts
+- **Status**: Accepted
+- **Decision**:
+  1. Add optional `cfg_scale`, `sampler`, and `inpaint_strength` fields across `GenerationRequest` (`backend/app/sd_runner.py`), `DraftRequest`/`FinalRequest` (`backend/app/schemas.py`), and `BackendService` (`backend/app/main.py`) alongside existing strength overrides (`global_edit_strength`, `layout_lock_strength`, `tiled_refine_strength`, `color_match_strength`, `grain_strength`).
+  2. Add a collapsible **Model & Adherence** accordion (`tuningAccordion`) in the CEP panel containing all 8 user-facing tuning controls (`Prompt Adherence (CFG)`, `Global Edit Strength`, `Inpaint / Fill Strength`, `Layout Lock Strength`, `Tiled Refine Strength`, `Color Match (Delta-LAB)`, `Grain Match Strength`, `Sampler`), locked disabled at exact factory defaults behind an opt-in `Custom Tuning` toggle (OFF by default) with a `Reset` button and `localStorage` persistence.
+  3. Expand the Edit / Fill Quick Prompts bar from 1 pill to 7 positive-only Qwen-Image-2.1-Turbo Work-Order pills (`Clean BG`, `Remove Object`, `Flyaway Hair`, `Smooth Clothes`, `Hair Along Lines`, `Hair Highlight`, `Hair Ribbons`) with toggle-to-clear behavior.
+- **Rationale**: Gives users full fine-grained control over prompt/image adherence when needed without risking accidental drift from verified defaults, and accelerates common cosplay/portrait retouching tasks with model-aligned positive prompts.
+
+## DEC-040: Intent-Aware Mask Context Routing, Action-First `preserve_scene` Prompting & `snap_bbox` Sync
+- **Status**: Accepted
+- **Decision**:
+  1. Add `is_inplace_retouch_intent` and `is_object_removal_prompt` in `backend/app/image_pipeline.py` and update `resolve_mask_context_mode("auto", coverage, prompt)`:
+     - In-place retouch prompts (clothes smoothing, flyaway hair, hair lines, highlights, ribbons, color/detail upgrades) **always** use `preserve_scene` so visible subjects/lines are never erased into a gray box.
+     - Object-removal prompts use `gray_hole` for `< 70%` coverage (so removed objects cannot be copied back from `<image1>`), keeping `preserve_scene` for `>= 70%` inverted full-background cleanup.
+  2. Rewrite `wrap_prompt_with_context` in `preserve_scene` mode to lead directly with `"Edit <image1>: <user action>"` instead of prepending `"preserving ... completely identical"` boilerplate at `cfg=1.0`.
+  3. Upgrade all 7 CEP `QUICK_PROMPTS` to concise, decisive positive phrasing, and make `requestPlanPreview(onDone)` await completion inside `refreshDocumentContext(callback)` so `snap_bbox` is always fresh before `exportDualViewAssets(...)`.
+- **Rationale**: Live A/B traces on real Photoshop sessions confirmed all three failure modes: `gray_hole` completely removed a lamp post (`812275508399`), `preserve_scene` + action-first prompts visibly ironed clothes (`daf158f92722`) and cleaned flyaway hair (`bac758d3cb04`).

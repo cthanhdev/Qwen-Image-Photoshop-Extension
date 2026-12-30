@@ -35,7 +35,7 @@ def _make_runner(tmp_path: Path) -> tuple[SDRunner, PresetRegistry]:
 
 def test_build_cli_command_includes_rgba_refs_sigmas_and_profile_flags(tmp_path: Path) -> None:
     runner, registry = _make_runner(tmp_path)
-    preset = registry.get_model("qwen-image-2.1-turbo-q4km")
+    preset = registry.get_model("qwen-image-2.1-turbo-q6k")
     profile = resolve_profile("ultra_low")
 
     req = GenerationRequest(
@@ -95,7 +95,7 @@ def test_build_cli_command_includes_rgba_refs_sigmas_and_profile_flags(tmp_path:
 
 def test_build_cli_command_uses_draft_sigmas_and_no_double_rgba_wrap(tmp_path: Path) -> None:
     runner, registry = _make_runner(tmp_path)
-    preset = registry.get_model("qwen-image-2.1-turbo-q4km")
+    preset = registry.get_model("qwen-image-2.1-turbo-q6k")
     profile = resolve_profile("high")
 
     already_wrapped = f"{preset.rgba_prefix}glass bottle{preset.rgba_suffix}"
@@ -122,7 +122,7 @@ def test_build_cli_command_uses_draft_sigmas_and_no_double_rgba_wrap(tmp_path: P
 
 def test_smart_vae_tiling_and_adaptive_prefix_cache(tmp_path: Path) -> None:
     runner, registry = _make_runner(tmp_path)
-    preset = registry.get_model("qwen-image-2.1-turbo-q4km")
+    preset = registry.get_model("qwen-image-2.1-turbo-q6k")
     profile = resolve_profile("ultra_low")
 
     # 1024x1024 (<= 1024px & <= 1K): no VAE tiling, f16 prefix cache.
@@ -162,7 +162,7 @@ def test_smart_vae_tiling_and_adaptive_prefix_cache(tmp_path: Path) -> None:
 
 def test_build_upscale_command(tmp_path: Path) -> None:
     runner, registry = _make_runner(tmp_path)
-    upscaler = registry.get_upscaler("4x-nmkd-siax-200k")
+    upscaler = registry.get_upscaler("4x-lsdir-plus")
     profile = resolve_profile("ultra_low")
 
     cmd = runner.build_upscale_command(
@@ -174,14 +174,14 @@ def test_build_upscale_command(tmp_path: Path) -> None:
     assert cmd[1:3] == ["-M", "upscale"]
     assert "--upscale-model" in cmd
     assert "--upscale-tile-size" in cmd
-    assert cmd[cmd.index("--upscale-tile-size") + 1] == "128"
+    assert cmd[cmd.index("--upscale-tile-size") + 1] == "256"
     assert "-i" in cmd
     assert "-o" in cmd
 
 
 def test_run_generation_streams_progress_and_handles_failure(tmp_path: Path) -> None:
     runner, registry = _make_runner(tmp_path)
-    preset = registry.get_model("qwen-image-2.1-turbo-q4km")
+    preset = registry.get_model("qwen-image-2.1-turbo-q6k")
     profile = resolve_profile("ultra_low")
     req = GenerationRequest(
         prompt="studio lamp",
@@ -244,7 +244,7 @@ def test_cancel_and_free_vram(tmp_path: Path) -> None:
 
 def test_stage_aware_progress_ignores_vae_tiles(tmp_path: Path) -> None:
     runner, registry = _make_runner(tmp_path)
-    preset = registry.get_model("qwen-image-2.1-turbo-q4km")
+    preset = registry.get_model("qwen-image-2.1-turbo-q6k")
     profile = resolve_profile("ultra_low")
     req = GenerationRequest(
         prompt="studio lamp",
@@ -303,7 +303,7 @@ def test_gpu_lock_serializes_concurrent_generations(tmp_path: Path) -> None:
     import time
 
     runner, registry = _make_runner(tmp_path)
-    preset = registry.get_model("qwen-image-2.1-turbo-q4km")
+    preset = registry.get_model("qwen-image-2.1-turbo-q6k")
     profile = resolve_profile("ultra_low")
     req1 = GenerationRequest(
         prompt="a",
@@ -369,7 +369,7 @@ def test_iter_output_lines_handles_cr_progress_and_emits_console(
     import io
 
     runner, registry = _make_runner(tmp_path)
-    preset = registry.get_model("qwen-image-2.1-turbo-q4km")
+    preset = registry.get_model("qwen-image-2.1-turbo-q6k")
     profile = resolve_profile("ultra_low")
     req = GenerationRequest(
         prompt="studio lamp",
@@ -410,3 +410,28 @@ def test_iter_output_lines_handles_cr_progress_and_emits_console(
     assert "[sd-cli 512x512 s=9] |===>| 1/8 - 10.0s/it" in stdout
     assert "[sd-cli 512x512 s=9] |====| 2/8 - 9.5s/it" in stdout
     assert "[sd-cli 512x512 s=9] DONE job=job-cr exit=0" in stdout
+
+
+def test_build_cli_command_applies_cfg_scale_and_sampler_overrides(tmp_path: Path) -> None:
+    runner, registry = _make_runner(tmp_path)
+    preset = registry.get_model("qwen-image-2.1-turbo-q6k")
+    profile = resolve_profile("ultra_low")
+
+    req_default = GenerationRequest(
+        prompt="soft daylight portrait",
+        width=512,
+        height=512,
+        steps=8,
+        seed=1,
+        output_path=tmp_path / "default.png",
+    )
+    cmd_default = runner.build_cli_command(req_default, preset, profile)
+    assert cmd_default[cmd_default.index("--cfg-scale") + 1] == str(preset.cfg_scale)
+    assert cmd_default[cmd_default.index("--sampling-method") + 1] == preset.sampler
+
+    req_override = req_default.model_copy(
+        update={"cfg_scale": 2.3, "sampler": "euler_a", "output_path": tmp_path / "ovr.png"}
+    )
+    cmd_override = runner.build_cli_command(req_override, preset, profile)
+    assert cmd_override[cmd_override.index("--cfg-scale") + 1] == "2.3"
+    assert cmd_override[cmd_override.index("--sampling-method") + 1] == "euler_a"

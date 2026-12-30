@@ -11,7 +11,36 @@
         multi_reference: "Multi-Ref Fill",
         text_to_image: "Generate Image"
     };
-    var CLEAN_BG_PROMPT = "Remove all background clutter, photography light stands, softboxes, tripods, cables, studio gear, props, bottles, and unrelated bystanders or people inside the masked area. Reconstruct a clean, continuous, authentic background that strictly matches the surrounding architecture, walls, ceiling structures, floor perspective, natural depth of field, ambient lighting direction, shadows, color grading, and real camera grain.";
+    var CLEAN_BG_PROMPT = "Remove all background clutter, light stands, softboxes, tripods, cables, studio gear, props, and unrelated bystanders. Reconstruct a clean, continuous authentic background matching the surrounding architecture, perspective, depth of field, lighting, and natural camera texture.";
+    var QUICK_PROMPTS = {
+        clean_bg: CLEAN_BG_PROMPT,
+        remove_obj: "Completely remove the unwanted object and seamlessly fill the area by continuing the natural sky, walls, ground, structural lines, shadows, lighting direction, depth of field, and texture from the surrounding scene.",
+        flyaway_hair: "Neatly groom and tidy the hair by removing all stray flyaway hairs, wispy loose strands sticking up, and messy frizz around the outer edges so the hair silhouette is sleek, smooth, and clean. Keep the exact face, expression, clothing, and background.",
+        smooth_clothes: "Freshly steam and iron the clothing fabric so it is completely smooth, crisp, flat, and neatly pressed with soft broad drape folds instead of crumpled creases and messy wrinkles. Keep the exact garment shape, printed patterns, trim, lighting, and surrounding scene.",
+        hair_lines: "Transform the painted guide lines and sketch strokes into realistic flowing hair strands that strictly follow the exact curve, direction, thickness, and flow of the drawn lines. Match the subject's hair color, natural sheen, strand density, soft edges, and scene lighting.",
+        hair_highlight: "Add luminous, glossy sunlit hair highlights and dimensional specular sheen along the hair strands. Keep the exact hairstyle shape, strand direction, base hair color, face, and background.",
+        hair_ribbon: "Add delicate satin hair ribbons gracefully woven and tied into the hair with realistic silk sheen, natural fabric folds, soft trailing ends following gravity, and accurate contact shadows. Keep the exact face, hairstyle, pose, and background."
+    };
+    var QUICK_PROMPT_BTNS = {
+        clean_bg: "cleanBgBtn",
+        remove_obj: "qpRemoveObjBtn",
+        flyaway_hair: "qpFlyawayBtn",
+        smooth_clothes: "qpSmoothClothesBtn",
+        hair_lines: "qpHairLinesBtn",
+        hair_highlight: "qpHairHighlightBtn",
+        hair_ribbon: "qpHairRibbonBtn"
+    };
+    var DEFAULT_TUNING = {
+        enabled: false,
+        cfgScale: 1.0,
+        globalEditStrength: 0.70,
+        inpaintStrength: 1.00,
+        layoutLockStrength: 0.55,
+        tiledRefineStrength: 0.22,
+        colorMatchStrength: 1.0,
+        grainStrength: 1.0,
+        sampler: "euler"
+    };
     var ASSET_STYLE_PROMPTS = {
         icon_3d: "clean 3D rendered game icon, centered single subject, smooth studio lighting, crisp silhouette, isolated object",
         icon_flat: "clean modern flat vector UI icon, crisp bold shapes, minimal balanced palette, centered isolated object",
@@ -442,33 +471,191 @@
     }
 
     function syncCleanBgButton() {
-        var btn = el("cleanBgBtn");
-        var promptNode = el("promptInput");
-        if (!btn || !promptNode) {
-            return;
-        }
-        var trimmed = promptNode.value.replace(/^\s+|\s+$/g, "");
-        if (trimmed === CLEAN_BG_PROMPT) {
-            addClass(btn, "active");
-        } else {
-            removeClass(btn, "active");
-        }
-    }
-
-    function handleCleanBgClick() {
         var promptNode = el("promptInput");
         if (!promptNode) {
             return;
         }
         var trimmed = promptNode.value.replace(/^\s+|\s+$/g, "");
-        if (trimmed === CLEAN_BG_PROMPT) {
+        var key;
+        for (key in QUICK_PROMPT_BTNS) {
+            if (QUICK_PROMPT_BTNS.hasOwnProperty(key)) {
+                var btn = el(QUICK_PROMPT_BTNS[key]);
+                if (btn) {
+                    if (trimmed === QUICK_PROMPTS[key]) {
+                        addClass(btn, "active");
+                    } else {
+                        removeClass(btn, "active");
+                    }
+                }
+            }
+        }
+    }
+
+    function handleQuickPromptClick(key) {
+        var promptNode = el("promptInput");
+        if (!promptNode || !QUICK_PROMPTS.hasOwnProperty(key)) {
+            return;
+        }
+        var targetPrompt = QUICK_PROMPTS[key];
+        var trimmed = promptNode.value.replace(/^\s+|\s+$/g, "");
+        if (trimmed === targetPrompt) {
             promptNode.value = "";
         } else {
-            promptNode.value = CLEAN_BG_PROMPT;
+            promptNode.value = targetPrompt;
         }
         syncCleanBgButton();
         syncModeAndRgbaUi();
         promptNode.focus();
+    }
+
+    function handleCleanBgClick() {
+        handleQuickPromptClick("clean_bg");
+    }
+
+    function getTuningControlIds() {
+        return [
+            "cfgScaleRange",
+            "globalStrengthRange",
+            "inpaintStrengthRange",
+            "layoutLockStrengthRange",
+            "tiledRefineStrengthRange",
+            "colorMatchStrengthRange",
+            "grainStrengthRange",
+            "samplerSelect"
+        ];
+    }
+
+    function readLiveTuningState() {
+        var toggle = el("customTuningToggle");
+        var cfgEl = el("cfgScaleRange");
+        var globalEl = el("globalStrengthRange");
+        var inpaintEl = el("inpaintStrengthRange");
+        var lockEl = el("layoutLockStrengthRange");
+        var tileEl = el("tiledRefineStrengthRange");
+        var colorEl = el("colorMatchStrengthRange");
+        var grainEl = el("grainStrengthRange");
+        var samplerEl = el("samplerSelect");
+        return {
+            enabled: !!(toggle && toggle.checked),
+            cfgScale: cfgEl ? (parseFloat(cfgEl.value) || DEFAULT_TUNING.cfgScale) : DEFAULT_TUNING.cfgScale,
+            globalEditStrength: globalEl ? (parseFloat(globalEl.value) || DEFAULT_TUNING.globalEditStrength) : DEFAULT_TUNING.globalEditStrength,
+            inpaintStrength: inpaintEl ? (parseFloat(inpaintEl.value) || DEFAULT_TUNING.inpaintStrength) : DEFAULT_TUNING.inpaintStrength,
+            layoutLockStrength: lockEl ? (parseFloat(lockEl.value) || DEFAULT_TUNING.layoutLockStrength) : DEFAULT_TUNING.layoutLockStrength,
+            tiledRefineStrength: tileEl ? (parseFloat(tileEl.value) || DEFAULT_TUNING.tiledRefineStrength) : DEFAULT_TUNING.tiledRefineStrength,
+            colorMatchStrength: colorEl ? parseFloat(colorEl.value) : DEFAULT_TUNING.colorMatchStrength,
+            grainStrength: grainEl ? parseFloat(grainEl.value) : DEFAULT_TUNING.grainStrength,
+            sampler: (samplerEl && samplerEl.value) ? samplerEl.value : DEFAULT_TUNING.sampler
+        };
+    }
+
+    function applyTuningState(st) {
+        if (!st) {
+            st = DEFAULT_TUNING;
+        }
+        if (el("customTuningToggle")) {
+            el("customTuningToggle").checked = !!st.enabled;
+        }
+        if (el("cfgScaleRange")) {
+            el("cfgScaleRange").value = String(st.cfgScale);
+        }
+        if (el("globalStrengthRange")) {
+            el("globalStrengthRange").value = String(st.globalEditStrength);
+        }
+        if (el("inpaintStrengthRange")) {
+            el("inpaintStrengthRange").value = String(st.inpaintStrength);
+        }
+        if (el("layoutLockStrengthRange")) {
+            el("layoutLockStrengthRange").value = String(st.layoutLockStrength);
+        }
+        if (el("tiledRefineStrengthRange")) {
+            el("tiledRefineStrengthRange").value = String(st.tiledRefineStrength);
+        }
+        if (el("colorMatchStrengthRange")) {
+            el("colorMatchStrengthRange").value = String(isNaN(st.colorMatchStrength) ? DEFAULT_TUNING.colorMatchStrength : st.colorMatchStrength);
+        }
+        if (el("grainStrengthRange")) {
+            el("grainStrengthRange").value = String(isNaN(st.grainStrength) ? DEFAULT_TUNING.grainStrength : st.grainStrength);
+        }
+        if (el("samplerSelect")) {
+            el("samplerSelect").value = st.sampler || DEFAULT_TUNING.sampler;
+        }
+        syncTuningUi();
+    }
+
+    function syncTuningUi() {
+        var st = readLiveTuningState();
+        var ids = getTuningControlIds();
+        var i;
+        for (i = 0; i < ids.length; i++) {
+            var node = el(ids[i]);
+            if (node) {
+                node.disabled = !st.enabled;
+            }
+        }
+        var wrap = el("tuningControlsWrap");
+        if (wrap) {
+            if (st.enabled) {
+                removeClass(wrap, "tuning-locked");
+            } else {
+                addClass(wrap, "tuning-locked");
+            }
+        }
+        setText("cfgScaleVal", Number(st.cfgScale).toFixed(1));
+        setText("globalStrengthVal", Number(st.globalEditStrength).toFixed(2));
+        setText("inpaintStrengthVal", Number(st.inpaintStrength).toFixed(2));
+        setText("layoutLockStrengthVal", Number(st.layoutLockStrength).toFixed(2));
+        setText("tiledRefineStrengthVal", Number(st.tiledRefineStrength).toFixed(2));
+        setText("colorMatchStrengthVal", Number(isNaN(st.colorMatchStrength) ? 1.0 : st.colorMatchStrength).toFixed(1));
+        setText("grainStrengthVal", Number(isNaN(st.grainStrength) ? 1.0 : st.grainStrength).toFixed(1));
+
+        if (!st.enabled) {
+            setText("tuningSummaryPill", "Default (Locked)");
+        } else {
+            setText("tuningSummaryPill", "CFG " + Number(st.cfgScale).toFixed(1) + " \u2022 Str " + Number(st.globalEditStrength).toFixed(2) + " \u2022 " + String(st.sampler));
+        }
+    }
+
+    function persistTuningState() {
+        try {
+            if (typeof global.localStorage !== "undefined") {
+                global.localStorage.setItem("qwen_custom_tuning", JSON.stringify(readLiveTuningState()));
+            }
+        } catch (_e) {
+            /* Ignore storage errors. */
+        }
+    }
+
+    function restoreTuningState() {
+        var loaded = DEFAULT_TUNING;
+        try {
+            if (typeof global.localStorage !== "undefined") {
+                var raw = global.localStorage.getItem("qwen_custom_tuning");
+                if (raw) {
+                    var parsed = JSON.parse(raw);
+                    if (parsed && typeof parsed === "object") {
+                        loaded = {
+                            enabled: !!parsed.enabled,
+                            cfgScale: (parsed.cfgScale !== undefined) ? Number(parsed.cfgScale) : DEFAULT_TUNING.cfgScale,
+                            globalEditStrength: (parsed.globalEditStrength !== undefined) ? Number(parsed.globalEditStrength) : DEFAULT_TUNING.globalEditStrength,
+                            inpaintStrength: (parsed.inpaintStrength !== undefined) ? Number(parsed.inpaintStrength) : DEFAULT_TUNING.inpaintStrength,
+                            layoutLockStrength: (parsed.layoutLockStrength !== undefined) ? Number(parsed.layoutLockStrength) : DEFAULT_TUNING.layoutLockStrength,
+                            tiledRefineStrength: (parsed.tiledRefineStrength !== undefined) ? Number(parsed.tiledRefineStrength) : DEFAULT_TUNING.tiledRefineStrength,
+                            colorMatchStrength: (parsed.colorMatchStrength !== undefined) ? Number(parsed.colorMatchStrength) : DEFAULT_TUNING.colorMatchStrength,
+                            grainStrength: (parsed.grainStrength !== undefined) ? Number(parsed.grainStrength) : DEFAULT_TUNING.grainStrength,
+                            sampler: parsed.sampler || DEFAULT_TUNING.sampler
+                        };
+                    }
+                }
+            }
+        } catch (_e) {
+            loaded = DEFAULT_TUNING;
+        }
+        applyTuningState(loaded);
+    }
+
+    function resetTuningDefaults() {
+        applyTuningState(DEFAULT_TUNING);
+        persistTuningState();
     }
 
     function updateSectionSummaries() {
@@ -483,17 +670,21 @@
                 ctxLabel = "Hole";
             }
         }
+        var renderTierLabel = getSelectedRenderTier();
+        if (renderTierLabel === "auto") {
+            renderTierLabel = "Auto";
+        }
         var tierLabel = (tierSel && tierSel.value === "1K") ? "1K" : "0.5K";
-        var qText = ctxLabel + " \u2022 " + tierLabel;
+        var qText = renderTierLabel + " \u2022 " + ctxLabel + " \u2022 " + tierLabel;
         if (tiledChk && tiledChk.checked) {
             qText += " \u2022 Tiled";
         }
         setText("qualitySummaryPill", qText);
 
         var gpuText = el("gpuProfileBadge") ? el("gpuProfileBadge").textContent : "Auto";
-        var maxText = el("maxResBadge") ? el("maxResBadge").textContent : "Model: 2K";
-        var shortMax = maxText.replace("Model: ", "").replace("VRAM Cap: ", "Cap ");
-        setText("engineSummaryPill", (gpuText || "Auto") + " \u2022 " + (shortMax || "2K"));
+        var maxText = el("maxResBadge") ? el("maxResBadge").textContent : "Quality: Auto (2K)";
+        var shortMax = maxText.replace("Quality: ", "");
+        setText("engineSummaryPill", (gpuText || "Auto") + " \u2022 " + (shortMax || "Auto (2K)"));
 
         var liveMask = el("liveMaskPill");
         if (liveMask) {
@@ -586,11 +777,11 @@
         return "[Qwen AI] " + (clean || "Result");
     }
 
-    function getStoredVramSafetyCap() {
+    function getStoredRenderTier() {
         try {
             if (typeof global.localStorage !== "undefined") {
-                var val = global.localStorage.getItem("qwen_vram_safety_cap");
-                if (val === "1" || val === "0") {
+                var val = global.localStorage.getItem("qwen_render_tier");
+                if (val === "auto" || val === "0.5K" || val === "1K" || val === "1.5K" || val === "2K") {
                     return val;
                 }
             }
@@ -600,9 +791,12 @@
         return null;
     }
 
-    function isVramSafetyCapEnabled() {
-        var toggle = el("vramSafetyCapToggle");
-        return !!(toggle && toggle.checked);
+    function getSelectedRenderTier() {
+        var sel = el("renderTierSelect");
+        if (sel && sel.value) {
+            return sel.value;
+        }
+        return "auto";
     }
 
     function updateStatusHeader(status) {
@@ -614,16 +808,11 @@
         var vramLabel = vramMb > 0 ? (" " + (vramMb / 1024).toFixed(1) + "G") : "";
         setText("gpuProfileBadge", String(profName) + vramLabel);
 
-        var vramToggle = el("vramSafetyCapToggle");
-        if (vramToggle && profName === "ultra_low" && getStoredVramSafetyCap() === null) {
-            vramToggle.checked = true;
-        }
-
-        var safeDim = prof.vram_safety_max_dim || prof.max_render_dim || 0;
-        if (isVramSafetyCapEnabled() && safeDim) {
-            setText("maxResBadge", "VRAM Cap: " + String(safeDim) + "px");
+        var tier = getSelectedRenderTier();
+        if (tier === "auto") {
+            setText("maxResBadge", "Quality: Auto (2K)");
         } else {
-            setText("maxResBadge", "Model: 2K");
+            setText("maxResBadge", "Quality: " + String(tier));
         }
         updateSectionSummaries();
     }
@@ -663,16 +852,11 @@
     }
 
     function renderResolutionPlanText(plan, maskW, maskH) {
-        var warnEl = el("vramWarningBanner");
         if (!plan) {
             if (maskW && maskH) {
                 setText("resolutionPlanBadge", "Selection: " + String(maskW) + "x" + String(maskH));
             } else {
                 setText("resolutionPlanBadge", "No selection (full canvas)");
-            }
-            if (warnEl) {
-                warnEl.textContent = "";
-                addClass(warnEl, "hidden");
             }
             return;
         }
@@ -688,16 +872,6 @@
             summary += ", 1:1)";
         }
         setText("resolutionPlanBadge", summary);
-
-        if (warnEl) {
-            if (plan.vram_warning) {
-                warnEl.textContent = String(plan.vram_warning);
-                removeClass(warnEl, "hidden");
-            } else {
-                warnEl.textContent = "";
-                addClass(warnEl, "hidden");
-            }
-        }
         if (el("liveMaskPill")) {
             var srcP = "Auto";
             if (state.docContext && state.docContext.hasDocument) {
@@ -716,9 +890,12 @@
         }
     }
 
-    function requestPlanPreview() {
+    function requestPlanPreview(onDone) {
         if (!state.docContext || !state.docContext.hasDocument) {
             setText("resolutionPlanBadge", "Open a Photoshop document");
+            if (onDone) {
+                onDone();
+            }
             return;
         }
         var ctx = state.docContext;
@@ -728,6 +905,9 @@
 
         if (!state.online) {
             renderResolutionPlanText(null, maskW, maskH);
+            if (onDone) {
+                onDone();
+            }
             return;
         }
 
@@ -743,7 +923,7 @@
             doc_h: ctx.docHeight,
             bbox: bounds,
             hardware_profile: el("hardwareProfileSelect").value || "auto",
-            vram_safety_cap: isVramSafetyCapEnabled(),
+            render_tier: getSelectedRenderTier(),
             padding_ratio: padPct / 100.0,
             draft_tier: el("draftTierSelect") ? (el("draftTierSelect").value || "auto") : "auto",
             draft_steps: parseInt(el("draftStepsInput").value, 10) || 8,
@@ -752,11 +932,21 @@
 
         state.ipc.planResolution(payload, function (err, planData) {
             if (err || !planData) {
+                state.lastPlanResp = null;
+                state.lastPlanKey = null;
                 renderResolutionPlanText(null, maskW, maskH);
+                if (onDone) {
+                    onDone();
+                }
                 return;
             }
+            state.lastPlanResp = planData;
+            state.lastPlanKey = String(ctx.docWidth) + "x" + String(ctx.docHeight) + ":" + String(bounds ? bounds.join(",") : "full");
             var plan = planData.plan || planData;
             renderResolutionPlanText(plan, maskW, maskH);
+            if (onDone) {
+                onDone();
+            }
         });
     }
 
@@ -772,9 +962,15 @@
             }
             state.docContext = ctx;
             syncModeAndRgbaUi();
-            requestPlanPreview();
-            if (callback) {
-                callback(null, ctx);
+            if (callback && state.online && ctx.hasDocument) {
+                requestPlanPreview(function () {
+                    callback(null, ctx);
+                });
+            } else {
+                requestPlanPreview();
+                if (callback) {
+                    callback(null, ctx);
+                }
             }
         });
     }
@@ -1067,12 +1263,40 @@
             maskExpandPx: maskExpandPx,
             smoothEdge: el("smoothEdgeToggle") ? !!el("smoothEdgeToggle").checked : true,
             maskContextMode: el("maskContextSelect") ? (el("maskContextSelect").value || "auto") : "auto",
+            renderTier: getSelectedRenderTier(),
             draftTier: el("draftTierSelect") ? (el("draftTierSelect").value || "auto") : "auto",
             tiledRefine: el("tiledRefineToggle") ? !!el("tiledRefineToggle").checked : true,
             edgeBlend: el("edgeBlendSelect").value || "delta_lab",
             grainMatch: !!el("grainMatchToggle").checked,
             lockOriginalAlpha: !!el("lockAlphaToggle").checked,
-            nativePromptBoost: el("nativePromptToggle") ? !!el("nativePromptToggle").checked : true
+            nativePromptBoost: el("nativePromptToggle") ? !!el("nativePromptToggle").checked : true,
+            tuning: (function () {
+                var live = readLiveTuningState();
+                if (!live.enabled) {
+                    return {
+                        enabled: false,
+                        cfgScale: null,
+                        sampler: null,
+                        globalEditStrength: DEFAULT_TUNING.globalEditStrength,
+                        inpaintStrength: DEFAULT_TUNING.inpaintStrength,
+                        layoutLockStrength: DEFAULT_TUNING.layoutLockStrength,
+                        tiledRefineStrength: DEFAULT_TUNING.tiledRefineStrength,
+                        colorMatchStrength: DEFAULT_TUNING.colorMatchStrength,
+                        grainStrength: DEFAULT_TUNING.grainStrength
+                    };
+                }
+                return {
+                    enabled: true,
+                    cfgScale: live.cfgScale,
+                    sampler: live.sampler,
+                    globalEditStrength: live.globalEditStrength,
+                    inpaintStrength: live.inpaintStrength,
+                    layoutLockStrength: live.layoutLockStrength,
+                    tiledRefineStrength: live.tiledRefineStrength,
+                    colorMatchStrength: isNaN(live.colorMatchStrength) ? DEFAULT_TUNING.colorMatchStrength : live.colorMatchStrength,
+                    grainStrength: isNaN(live.grainStrength) ? DEFAULT_TUNING.grainStrength : live.grainStrength
+                };
+            }())
         };
     }
 
@@ -1130,10 +1354,18 @@
             var mode = getActiveMode();
             var workDir = makeJobWorkDir("preview");
             var expandFlag = (mode === "generative_expand") ? "true" : "false";
+            var snapArg = "null";
+            if (mode !== "global_edit" && state.docContext && state.docContext.hasSelection && state.lastPlanResp && state.lastPlanResp.snap_bbox) {
+                var curSel = state.docContext.selectionBounds || null;
+                var curKey = String(state.docContext.docWidth) + "x" + String(state.docContext.docHeight) + ":" + String(curSel ? curSel.join(",") : "full");
+                if (state.lastPlanKey === curKey) {
+                    snapArg = JSON.stringify(state.lastPlanResp.snap_bbox);
+                }
+            }
             var exportScript = "$.global.QwenHost.exportDualViewAssets(" +
                 JSON.stringify(workDir) + "," +
                 String(adv.paddingRatio) + "," +
-                expandFlag + ",false)";
+                expandFlag + ",false," + snapArg + ")";
 
             evalHostJson(exportScript, function (expErr, expRes) {
                 if (expErr || !expRes) {
@@ -1458,11 +1690,15 @@
                 model_preset: assetAdv.modelPreset,
                 upscaler_preset: assetAdv.upscalerPreset,
                 hardware_profile: assetAdv.hardwareProfile,
-                vram_safety_cap: isVramSafetyCapEnabled(),
+                render_tier: assetAdv.renderTier,
                 draft_steps: assetAdv.draftSteps,
                 final_steps: assetAdv.finalSteps,
                 draft_tier: assetAdv.draftTier,
                 native_prompt_boost: assetAdv.nativePromptBoost,
+                cfg_scale: assetAdv.tuning.cfgScale,
+                sampler: assetAdv.tuning.sampler,
+                global_edit_strength: assetAdv.tuning.globalEditStrength,
+                inpaint_strength: assetAdv.tuning.inpaintStrength,
                 seed: assetAdv.seedLocked ? assetAdv.seed : -1
             };
 
@@ -1520,10 +1756,18 @@
             var mode = getActiveMode();
             var workDir = makeJobWorkDir("draft");
             var expandFlag = (mode === "generative_expand") ? "true" : "false";
+            var snapArgDraft = "null";
+            if (mode !== "global_edit" && state.docContext && state.docContext.hasSelection && state.lastPlanResp && state.lastPlanResp.snap_bbox) {
+                var curSelDraft = state.docContext.selectionBounds || null;
+                var curKeyDraft = String(state.docContext.docWidth) + "x" + String(state.docContext.docHeight) + ":" + String(curSelDraft ? curSelDraft.join(",") : "full");
+                if (state.lastPlanKey === curKeyDraft) {
+                    snapArgDraft = JSON.stringify(state.lastPlanResp.snap_bbox);
+                }
+            }
             var exportScript = "$.global.QwenHost.exportDualViewAssets(" +
                 JSON.stringify(workDir) + "," +
                 String(adv.paddingRatio) + "," +
-                expandFlag + ",true)";
+                expandFlag + ",true," + snapArgDraft + ")";
 
             evalHostJson(exportScript, function (expErr, expRes) {
                 if (expErr || !expRes) {
@@ -1569,7 +1813,7 @@
                     model_preset: adv.modelPreset,
                     upscaler_preset: adv.upscalerPreset,
                     hardware_profile: adv.hardwareProfile,
-                    vram_safety_cap: isVramSafetyCapEnabled(),
+                    render_tier: adv.renderTier,
                     draft_steps: adv.draftSteps,
                     final_steps: adv.finalSteps,
                     native_prompt_boost: adv.nativePromptBoost,
@@ -1578,6 +1822,10 @@
                     mask_expand_px: adv.maskExpandPx,
                     smooth_edge: adv.smoothEdge,
                     padding_ratio: adv.paddingRatio,
+                    cfg_scale: adv.tuning.cfgScale,
+                    sampler: adv.tuning.sampler,
+                    global_edit_strength: adv.tuning.globalEditStrength,
+                    inpaint_strength: adv.tuning.inpaintStrength,
                     seed: adv.seedLocked ? adv.seed : -1
                 };
 
@@ -1661,7 +1909,15 @@
             native_prompt_boost: adv.nativePromptBoost,
             upscaler_preset: adv.upscalerPreset,
             hardware_profile: adv.hardwareProfile,
-            vram_safety_cap: isVramSafetyCapEnabled()
+            render_tier: adv.renderTier,
+            cfg_scale: adv.tuning.cfgScale,
+            sampler: adv.tuning.sampler,
+            global_edit_strength: adv.tuning.globalEditStrength,
+            inpaint_strength: adv.tuning.inpaintStrength,
+            layout_lock_strength: adv.tuning.layoutLockStrength,
+            tiled_refine_strength: adv.tuning.tiledRefineStrength,
+            color_match_strength: adv.tuning.colorMatchStrength,
+            grain_strength: adv.tuning.grainStrength
         };
 
         startJobProgressPolling(jobId);
@@ -1774,6 +2030,10 @@
         toggleAccordion("qualityDrawer", "qualityToggleBtn", "qualityChevron");
     }
 
+    function toggleTuningDrawer() {
+        toggleAccordion("tuningDrawer", "tuningToggleBtn", "tuningChevron");
+    }
+
     function toggleRefsDrawer() {
         toggleAccordion("refsDrawer", "refsToggleBtn", "refsChevron");
     }
@@ -1869,7 +2129,36 @@
         };
         el("renderAnotherSeedBtn").onclick = handleRenderAnotherSeed;
         el("cleanBgBtn").onclick = handleCleanBgClick;
+        el("qpRemoveObjBtn").onclick = function () { handleQuickPromptClick("remove_obj"); };
+        el("qpFlyawayBtn").onclick = function () { handleQuickPromptClick("flyaway_hair"); };
+        el("qpSmoothClothesBtn").onclick = function () { handleQuickPromptClick("smooth_clothes"); };
+        el("qpHairLinesBtn").onclick = function () { handleQuickPromptClick("hair_lines"); };
+        el("qpHairHighlightBtn").onclick = function () { handleQuickPromptClick("hair_highlight"); };
+        el("qpHairRibbonBtn").onclick = function () { handleQuickPromptClick("hair_ribbon"); };
         el("qualityToggleBtn").onclick = toggleQualityDrawer;
+        el("tuningToggleBtn").onclick = toggleTuningDrawer;
+        el("customTuningToggle").onchange = function () {
+            syncTuningUi();
+            persistTuningState();
+        };
+        el("resetTuningBtn").onclick = resetTuningDefaults;
+        (function () {
+            var ids = getTuningControlIds();
+            var idx;
+            for (idx = 0; idx < ids.length; idx++) {
+                var ctrl = el(ids[idx]);
+                if (ctrl) {
+                    ctrl.oninput = function () {
+                        syncTuningUi();
+                        persistTuningState();
+                    };
+                    ctrl.onchange = function () {
+                        syncTuningUi();
+                        persistTuningState();
+                    };
+                }
+            }
+        }());
         el("refsToggleBtn").onclick = toggleRefsDrawer;
         el("advancedToggleBtn").onclick = toggleAdvancedDrawer;
         el("hardwareProfileSelect").onchange = requestPlanPreview;
@@ -1889,22 +2178,26 @@
         if (el("smoothEdgeToggle")) {
             el("smoothEdgeToggle").onchange = updateSectionSummaries;
         }
-        el("vramSafetyCapToggle").onchange = function () {
-            try {
-                if (typeof global.localStorage !== "undefined") {
-                    global.localStorage.setItem(
-                        "qwen_vram_safety_cap",
-                        el("vramSafetyCapToggle").checked ? "1" : "0"
-                    );
+        if (el("renderTierSelect")) {
+            el("renderTierSelect").onchange = function () {
+                var tierVal = getSelectedRenderTier();
+                try {
+                    if (typeof global.localStorage !== "undefined") {
+                        global.localStorage.setItem("qwen_render_tier", tierVal);
+                    }
+                } catch (_e) {
+                    /* Ignore storage errors. */
                 }
-            } catch (_e) {
-                /* Ignore storage errors. */
-            }
-            if (state.statusData) {
-                updateStatusHeader(state.statusData);
-            }
-            requestPlanPreview();
-        };
+                if (state.statusData) {
+                    updateStatusHeader(state.statusData);
+                } else {
+                    setText("maxResBadge", tierVal === "auto" ? "Quality: Auto (2K)" : ("Quality: " + String(tierVal)));
+                    updateSectionSummaries();
+                }
+                refreshDocumentContext();
+                requestPlanPreview();
+            };
+        }
         if (el("showConsoleToggle")) {
             el("showConsoleToggle").onchange = function () {
                 var show = !!el("showConsoleToggle").checked;
@@ -2029,9 +2322,9 @@
         if (el("showConsoleToggle")) {
             el("showConsoleToggle").checked = showConsolePref;
         }
-        var storedVramCap = getStoredVramSafetyCap();
-        if (el("vramSafetyCapToggle") && storedVramCap !== null) {
-            el("vramSafetyCapToggle").checked = (storedVramCap === "1");
+        var storedRenderTier = getStoredRenderTier();
+        if (el("renderTierSelect") && storedRenderTier !== null) {
+            el("renderTierSelect").value = storedRenderTier;
         }
         if (state.launcher && typeof state.launcher.setShowConsole === "function") {
             state.launcher.setShowConsole(showConsolePref);
@@ -2066,6 +2359,7 @@
         }
         renderRefTray();
         renderAssetRefTray();
+        restoreTuningState();
         updateSectionSummaries();
         refreshDocumentContext();
 

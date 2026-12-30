@@ -932,3 +932,98 @@ def test_pad_and_unpad_aspect_rgba_preserves_exact_geometry() -> None:
         assert abs(float(ys.max()) - 603.0) <= 1.0
         assert abs(float(xs.min()) - 760.0) <= 1.0
         assert abs(float(xs.max()) - 1159.0) <= 1.0
+
+
+def test_pad_and_crop_native_1to1_rgba_zero_resample_roundtrip() -> None:
+    """1:1 native reflect-pad and crop preserve every pixel identically with zero error."""
+    from backend.app.image_pipeline import crop_native_1to1_rgba, pad_native_1to1_rgba
+
+    rng = np.random.default_rng(7)
+    src = rng.integers(0, 256, size=(1600, 1600, 4), dtype=np.uint8)
+    padded, pad_box = pad_native_1to1_rgba(src, 2048, 2048)
+    assert padded.shape == (2048, 2048, 4)
+    assert pad_box == (224, 224, 1600, 1600)
+    restored = crop_native_1to1_rgba(padded, pad_box)
+    assert np.array_equal(restored, src)
+
+
+def test_prepare_inpaint_mask_and_init_1to1_keeps_border_zero_and_interior_exact(
+    tmp_path: Path,
+) -> None:
+    """1:1 inpaint conditioning leaves padded border mask=0 and interior pixels exact."""
+    from backend.app.image_pipeline import prepare_inpaint_mask_and_init_1to1
+
+    rng = np.random.default_rng(13)
+    crop = rng.integers(0, 256, size=(600, 800, 4), dtype=np.uint8)
+    crop[:, :, 3] = 255
+    mask = np.zeros((600, 800), dtype=np.uint8)
+    mask[150:450, 200:600] = 255
+
+    crop_path = tmp_path / "crop.png"
+    mask_path = tmp_path / "mask.png"
+    Image.fromarray(crop, mode="RGBA").save(crop_path)
+    Image.fromarray(mask, mode="L").save(mask_path)
+
+    init_p, mask_p, ref_p, pad_box = prepare_inpaint_mask_and_init_1to1(
+        local_crop_path=crop_path,
+        local_mask_path=mask_path,
+        target_w=1024,
+        target_h=1024,
+        out_dir=tmp_path / "cond",
+        prefix="test1to1",
+        mask_expand_px=0,
+        soft_ref_edge_sigma=0.0,
+    )
+    pl, pt, sw, sh = pad_box
+    assert (sw, sh) == (800, 600)
+    init_arr = np.array(Image.open(init_p).convert("RGBA"))
+    mask_arr = np.array(Image.open(mask_p).convert("L"))
+    ref_arr = np.array(Image.open(ref_p).convert("RGBA"))
+
+    assert init_arr.shape == (1024, 1024, 4)
+    assert np.array_equal(init_arr[pt : pt + sh, pl : pl + sw], crop)
+    assert int(mask_arr[:pt, :].max()) == 0
+    assert int(mask_arr[pt + sh :, :].max()) == 0
+    assert int(mask_arr[:, :pl].max()) == 0
+    assert int(mask_arr[:, pl + sw :].max()) == 0
+    assert np.array_equal(mask_arr[pt : pt + sh, pl : pl + sw], mask)
+    assert np.all(ref_arr[mask_arr == 255, :3] == 128)
+
+
+def test_intent_aware_mask_context_mode_and_direct_preserve_prompt() -> None:
+    """Verify object removal picks gray_hole, in-place retouch picks preserve_scene, and action leads."""
+    remove_obj_prompt = (
+        "Completely remove the unwanted object and seamlessly fill the area by continuing "
+        "the natural sky, walls, ground, and texture from the surrounding scene."
+    )
+    flyaway_prompt = (
+        "Neatly groom and tidy the hair by removing all stray flyaway hairs and messy frizz. "
+        "Keep the exact face, expression, clothing, and background."
+    )
+    smooth_clothes_prompt = (
+        "Freshly steam and iron the clothing fabric so it is completely smooth and flat. "
+        "Keep the exact garment shape, printed patterns, and lighting."
+    )
+    clean_bg_prompt = (
+        "Remove all background clutter, light stands, tripods, and unrelated bystanders. "
+        "Reconstruct a clean, continuous authentic background."
+    )
+
+    # Fixes session 812275508399: 48.5% mask object removal must erase via gray_hole.
+    assert resolve_mask_context_mode("auto", 0.485, remove_obj_prompt) == "gray_hole"
+    # Fixes session bac758d3cb04: 39.8% mask flyaway hair must keep face via preserve_scene.
+    assert resolve_mask_context_mode("auto", 0.398, flyaway_prompt) == "preserve_scene"
+    # Session daf158f92722: smooth clothes uses preserve_scene with direct action first.
+    assert resolve_mask_context_mode("auto", 0.574, smooth_clothes_prompt) == "preserve_scene"
+    # Preserves DEC-029/DEC-031 inverted large-background behavior (>= 70%).
+    assert resolve_mask_context_mode("auto", 0.80, clean_bg_prompt) == "preserve_scene"
+
+    wrapped = wrap_prompt_with_context(
+        prompt=smooth_clothes_prompt,
+        mode="generative_fill",
+        has_scene_preserve_mask=True,
+        native_prompt_boost=True,
+    )
+    assert wrapped.startswith("Edit <image1>: Freshly steam and iron")
+    assert "completely identical" not in wrapped.lower()
+    assert "solid gray" not in wrapped.lower()

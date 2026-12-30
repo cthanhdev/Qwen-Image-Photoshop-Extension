@@ -154,7 +154,7 @@ def _check_python_scripts(errors: List[str]) -> None:
         for args in (
             ["--list"],
             ["--dry-run", "--component", "all", "--backend", "cuda"],
-            ["--dry-run", "--component", "sd-cpp,model-q3kxl", "--backend", "vulkan"],
+            ["--dry-run", "--component", "sd-cpp,model-q6k", "--backend", "vulkan"],
         ):
             proc = subprocess.run(
                 [sys.executable, str(dl_path), *args],

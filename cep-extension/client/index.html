@@ -33,11 +33,20 @@
     <section class="studio-card hero-card">
       <textarea id="promptInput" class="prompt-textarea" rows="3" placeholder="Leave empty to remove object, or describe what to edit..."></textarea>
 
-      <!-- Edit / Fill Clean Action Bar -->
+      <!-- Edit / Fill Quick Prompts Bar -->
       <div id="editControlsWrap">
         <div class="prompt-action-bar">
-          <button id="cleanBgBtn" type="button" class="clean-bg-pill" title="Fill precision background cleanup prompt (click again to clear)">&#10022; Clean Background</button>
+          <span class="mini-label-auto">Quick Prompts</span>
           <span id="liveMaskPill" class="live-mask-pill">Auto &bull; 2K</span>
+        </div>
+        <div id="quickPromptGrid" class="quick-prompt-grid">
+          <button id="cleanBgBtn" type="button" class="qp-pill" data-quick-prompt="clean_bg" title="Fill precision background cleanup prompt (click again to clear)">&#10022; Clean BG</button>
+          <button id="qpRemoveObjBtn" type="button" class="qp-pill" data-quick-prompt="remove_obj" title="Remove masked object seamlessly (click again to clear)">&#10005; Remove Object</button>
+          <button id="qpFlyawayBtn" type="button" class="qp-pill" data-quick-prompt="flyaway_hair" title="Clean stray flyaway hairs (click again to clear)">&#9986; Flyaway Hair</button>
+          <button id="qpSmoothClothesBtn" type="button" class="qp-pill" data-quick-prompt="smooth_clothes" title="Smooth harsh clothing wrinkles (click again to clear)">&#8776; Smooth Clothes</button>
+          <button id="qpHairLinesBtn" type="button" class="qp-pill" data-quick-prompt="hair_lines" title="Generate realistic hair following painted lines (click again to clear)">&#9998; Hair Along Lines</button>
+          <button id="qpHairHighlightBtn" type="button" class="qp-pill" data-quick-prompt="hair_highlight" title="Add glossy natural hair highlights (click again to clear)">&#10023; Hair Highlight</button>
+          <button id="qpHairRibbonBtn" type="button" class="qp-pill" data-quick-prompt="hair_ribbon" title="Add delicate satin hair ribbons (click again to clear)">&#10047; Hair Ribbons</button>
         </div>
       </div>
 
@@ -109,7 +118,6 @@
         </div>
         <div id="progressMessage" class="progress-msg">Working...</div>
       </div>
-      <div id="vramWarningBanner" class="vram-warning hidden"></div>
       <div id="errorBanner" class="error-banner hidden"></div>
     </section>
 
@@ -196,6 +204,17 @@
         <span id="qualitySummaryPill" class="summary-pill">Auto &bull; 0.5K &bull; Tiled</span>
       </button>
       <div id="qualityDrawer" class="accordion-body hidden">
+        <div class="form-row">
+          <label for="renderTierSelect" class="form-label">Render Quality</label>
+          <select id="renderTierSelect" class="ps-select">
+            <option value="auto" selected="selected">Auto (Mask up to 2K)</option>
+            <option value="2K">2K Max (2048px)</option>
+            <option value="1.5K">1.5K High (1536px)</option>
+            <option value="1K">1K Standard (1024px)</option>
+            <option value="0.5K">0.5K Fast (512px)</option>
+          </select>
+        </div>
+
         <div class="form-row-grid">
           <div class="form-col">
             <label for="maskContextSelect" class="form-label">Mask Context</label>
@@ -279,6 +298,95 @@
               <span class="switch-slider"></span>
             </span>
           </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Model & Adherence Tuning (Locked at defaults unless enabled) -->
+    <section id="tuningAccordion" class="accordion-card">
+      <button id="tuningToggleBtn" type="button" class="accordion-header" aria-expanded="false">
+        <span class="accordion-title"><span id="tuningChevron" class="chevron">&#9656;</span> Model &amp; Adherence</span>
+        <span id="tuningSummaryPill" class="summary-pill">Default (Locked)</span>
+      </button>
+      <div id="tuningDrawer" class="accordion-body hidden">
+        <div class="tuning-master-row">
+          <label class="switch-item" title="Enable manual editing of CFG, edit strengths, blend weights, and sampler. Turn OFF to lock back to factory defaults.">
+            <span class="switch-label">Custom Tuning</span>
+            <span class="pill-switch">
+              <input type="checkbox" id="customTuningToggle" />
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+          <button id="resetTuningBtn" type="button" class="btn-subtle-sm">Reset</button>
+        </div>
+
+        <div id="tuningControlsWrap" class="tuning-controls-wrap tuning-locked">
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="cfgScaleRange" class="form-label">Prompt Adherence (CFG)</label>
+              <span id="cfgScaleVal" class="slider-val">1.0</span>
+            </div>
+            <input id="cfgScaleRange" type="range" class="ps-range" min="1.0" max="4.0" step="0.1" value="1.0" disabled="disabled" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="globalStrengthRange" class="form-label">Global Edit Strength</label>
+              <span id="globalStrengthVal" class="slider-val">0.70</span>
+            </div>
+            <input id="globalStrengthRange" type="range" class="ps-range" min="0.15" max="1.00" step="0.05" value="0.70" disabled="disabled" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="inpaintStrengthRange" class="form-label">Inpaint / Fill Strength</label>
+              <span id="inpaintStrengthVal" class="slider-val">1.00</span>
+            </div>
+            <input id="inpaintStrengthRange" type="range" class="ps-range" min="0.20" max="1.00" step="0.05" value="1.00" disabled="disabled" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="layoutLockStrengthRange" class="form-label">Layout Lock Strength</label>
+              <span id="layoutLockStrengthVal" class="slider-val">0.55</span>
+            </div>
+            <input id="layoutLockStrengthRange" type="range" class="ps-range" min="0.10" max="1.00" step="0.05" value="0.55" disabled="disabled" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="tiledRefineStrengthRange" class="form-label">Tiled Refine Strength</label>
+              <span id="tiledRefineStrengthVal" class="slider-val">0.22</span>
+            </div>
+            <input id="tiledRefineStrengthRange" type="range" class="ps-range" min="0.10" max="0.60" step="0.02" value="0.22" disabled="disabled" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="colorMatchStrengthRange" class="form-label">Color Match (Delta-LAB)</label>
+              <span id="colorMatchStrengthVal" class="slider-val">1.0</span>
+            </div>
+            <input id="colorMatchStrengthRange" type="range" class="ps-range" min="0.0" max="1.5" step="0.1" value="1.0" disabled="disabled" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="grainStrengthRange" class="form-label">Grain Match Strength</label>
+              <span id="grainStrengthVal" class="slider-val">1.0</span>
+            </div>
+            <input id="grainStrengthRange" type="range" class="ps-range" min="0.0" max="2.0" step="0.1" value="1.0" disabled="disabled" />
+          </div>
+
+          <div class="form-row form-row-last">
+            <label for="samplerSelect" class="form-label">Sampler</label>
+            <select id="samplerSelect" class="ps-select" disabled="disabled">
+              <option value="euler" selected="selected">euler (Turbo Default)</option>
+              <option value="euler_a">euler_a</option>
+              <option value="heun">heun</option>
+              <option value="dpm++2m">dpm++2m</option>
+              <option value="lcm">lcm</option>
+            </select>
+          </div>
         </div>
       </div>
     </section>
@@ -388,16 +496,6 @@
             <span class="switch-label">Native Prompt Boost (Qwen 2.1)</span>
             <span class="pill-switch">
               <input type="checkbox" id="nativePromptToggle" checked="checked" />
-              <span class="switch-slider"></span>
-            </span>
-          </label>
-        </div>
-
-        <div class="form-row">
-          <label class="switch-item switch-item-full" title="Cap render tier to hardware-recommended VRAM ceiling instead of full model 2K">
-            <span class="switch-label">VRAM Safety Cap (Opt-in)</span>
-            <span class="pill-switch">
-              <input type="checkbox" id="vramSafetyCapToggle" />
               <span class="switch-slider"></span>
             </span>
           </label>

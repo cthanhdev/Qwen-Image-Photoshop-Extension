@@ -705,7 +705,7 @@ if (typeof JSON !== "object") {
         }
     }
 
-    function exportDualViewAssets(workDir, paddingRatio, expandDetect, keepChannel) {
+    function exportDualViewAssets(workDir, paddingRatio, expandDetect, keepChannel, overrideBbox) {
         try {
             if (!app.documents.length) {
                 return errorJson("No active document");
@@ -756,15 +756,32 @@ if (typeof JSON !== "object") {
 
                     var bbox;
                     if (selBounds) {
-                        var selW = selBounds[2] - selBounds[0];
-                        var selH = selBounds[3] - selBounds[1];
-                        var padX = Math.round(selW * pad);
-                        var padY = Math.round(selH * pad);
-                        var x1 = clampInt(selBounds[0] - padX, 0, docW);
-                        var y1 = clampInt(selBounds[1] - padY, 0, docH);
-                        var x2 = clampInt(selBounds[2] + padX, 0, docW);
-                        var y2 = clampInt(selBounds[3] + padY, 0, docH);
-                        bbox = [x1, y1, x2, y2];
+                        if (
+                            overrideBbox &&
+                            overrideBbox.length === 4 &&
+                            Number(overrideBbox[2]) > Number(overrideBbox[0]) &&
+                            Number(overrideBbox[3]) > Number(overrideBbox[1])
+                        ) {
+                            var ox1 = clampInt(Math.round(Number(overrideBbox[0])), 0, docW);
+                            var oy1 = clampInt(Math.round(Number(overrideBbox[1])), 0, docH);
+                            var ox2 = clampInt(Math.round(Number(overrideBbox[2])), 0, docW);
+                            var oy2 = clampInt(Math.round(Number(overrideBbox[3])), 0, docH);
+                            ox1 = Math.min(ox1, selBounds[0]);
+                            oy1 = Math.min(oy1, selBounds[1]);
+                            ox2 = Math.max(ox2, selBounds[2]);
+                            oy2 = Math.max(oy2, selBounds[3]);
+                            bbox = [ox1, oy1, ox2, oy2];
+                        } else {
+                            var selW = selBounds[2] - selBounds[0];
+                            var selH = selBounds[3] - selBounds[1];
+                            var padX = Math.round(selW * pad);
+                            var padY = Math.round(selH * pad);
+                            var x1 = clampInt(selBounds[0] - padX, 0, docW);
+                            var y1 = clampInt(selBounds[1] - padY, 0, docH);
+                            var x2 = clampInt(selBounds[2] + padX, 0, docW);
+                            var y2 = clampInt(selBounds[3] + padY, 0, docH);
+                            bbox = [x1, y1, x2, y2];
+                        }
                     } else {
                         bbox = [0, 0, docW, docH];
                     }

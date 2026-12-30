@@ -135,6 +135,7 @@ class PlanRequest(BaseModel):
     final_steps: int | None = Field(default=None, ge=1, le=100)
     draft_steps: int | None = Field(default=None, ge=1, le=50)
     draft_tier: DraftTierOption = "auto"
+    render_tier: Literal["auto", "0.5K", "1K", "1.5K", "2K"] = "auto"
     preserve_rgba: bool | None = None
 
 
@@ -147,6 +148,7 @@ class PlanResponse(BaseModel):
     preserve_rgba: bool
     profile_name: str
     max_render_dim: int
+    snap_bbox: list[int] | None = None
 
 
 class DraftRequest(BaseModel):
@@ -198,9 +200,13 @@ class DraftRequest(BaseModel):
     native_prompt_boost: bool = True
     mask_context_mode: MaskContextMode = "auto"
     draft_tier: DraftTierOption = "auto"
+    render_tier: Literal["auto", "0.5K", "1K", "1.5K", "2K"] = "auto"
     mask_expand_px: int | None = Field(default=None, ge=-1, le=64)
     smooth_edge: bool = True
     global_edit_strength: float = Field(default=0.70, ge=0.15, le=1.0)
+    inpaint_strength: float = Field(default=1.0, ge=0.1, le=1.0)
+    cfg_scale: float | None = Field(default=None, ge=0.5, le=10.0)
+    sampler: str | None = None
     width: int | None = Field(default=None, gt=0)
     height: int | None = Field(default=None, gt=0)
 
@@ -269,6 +275,7 @@ class FinalRequest(BaseModel):
         validation_alias=AliasChoices("upscaler_preset_id", "upscaler_preset"),
     )
     vram_safety_cap: bool | None = None
+    render_tier: Literal["auto", "0.5K", "1K", "1.5K", "2K"] = "auto"
     final_steps: int | None = Field(default=None, ge=1, le=100)
     prompt_override: str | None = None
     preserve_rgba_override: bool | None = None
@@ -277,6 +284,9 @@ class FinalRequest(BaseModel):
     tiled_refine: bool = True
     tiled_refine_strength: float = Field(default=0.22, ge=0.1, le=0.65)
     global_edit_strength: float = Field(default=0.70, ge=0.15, le=1.0)
+    inpaint_strength: float = Field(default=1.0, ge=0.1, le=1.0)
+    cfg_scale: float | None = Field(default=None, ge=0.5, le=10.0)
+    sampler: str | None = None
 
     @property
     def effective_edge_blend(self) -> bool:

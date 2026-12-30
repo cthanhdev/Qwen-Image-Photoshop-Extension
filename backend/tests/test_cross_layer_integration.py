@@ -107,8 +107,8 @@ def _make_settings(tmp_path: Path) -> AppSettings:
         work_dir=tmp_path / "jobs",
         presets_dir=_REPO_ROOT / "backend" / "presets",
         hardware_profile="ultra_low",
-        default_model_preset="qwen-image-2.1-turbo-q4km",
-        default_upscaler_preset="4x-nmkd-siax-200k",
+        default_model_preset="qwen-image-2.1-turbo-q6k",
+        default_upscaler_preset="4x-lsdir-plus",
         sd_server_idle_unload_sec=60,
     )
 
@@ -159,15 +159,15 @@ def test_cep_http_payload_contract_end_to_end(tmp_path: Path) -> None:
         assert plan_body["plan"]["tier"] == "2K"
         assert plan_body["plan"]["zone"] == "zone3_cap_and_upscale"
         assert plan_body["plan"]["needs_upscale"] is True
-        assert plan_body["plan"]["vram_warning"] is not None
+        assert plan_body["plan"]["vram_warning"] is None
 
         # 1b. Presets endpoint exposes all 4 model-native render tiers
         presets_res = client.get("/presets")
         assert presets_res.status_code == 200
         assert [t["name"] for t in presets_res.json()["render_tiers"]] == ["0.5K", "1K", "1.5K", "2K"]
 
-        # 1c. Opt-in VRAM safety cap restricts ultra_low tier to 1K
-        capped_res = client.post(
+        # 1c. Explicit render_tier lets user choose 1K manually (no hardware-based cap)
+        manual_res = client.post(
             "/plan",
             json={
                 "mask_w": 1600,
@@ -175,16 +175,16 @@ def test_cep_http_payload_contract_end_to_end(tmp_path: Path) -> None:
                 "doc_w": 4000,
                 "doc_h": 3000,
                 "hardware_profile": "ultra_low",
-                "vram_safety_cap": True,
+                "render_tier": "1K",
                 "padding_ratio": 0.0,
             },
         )
-        assert capped_res.status_code == 200
-        capped_body = capped_res.json()
-        assert capped_body["max_render_dim"] == 1024
-        assert capped_body["plan"]["tier"] == "1K"
-        assert capped_body["plan"]["vram_safety_cap_applied"] is True
-        assert capped_body["plan"]["vram_warning"] is None
+        assert manual_res.status_code == 200
+        manual_body = manual_res.json()
+        assert manual_body["max_render_dim"] == 2048
+        assert manual_body["plan"]["tier"] == "1K"
+        assert manual_body["plan"]["vram_safety_cap_applied"] is False
+        assert manual_body["plan"]["vram_warning"] is None
 
         # 2. Exact CEP POST /jobs/draft payload with custom job_id, ref_images, model_preset, seed
         draft_res = client.post(
@@ -201,8 +201,8 @@ def test_cep_http_payload_contract_end_to_end(tmp_path: Path) -> None:
                 "doc_w": 1600,
                 "doc_h": 1200,
                 "preserve_rgba": False,
-                "model_preset": "qwen-image-2.1-turbo-q4km",
-                "upscaler_preset": "4x-nmkd-siax-200k",
+                "model_preset": "qwen-image-2.1-turbo-q6k",
+                "upscaler_preset": "4x-lsdir-plus",
                 "hardware_profile": "mid",
                 "draft_steps": 4,
                 "final_steps": 8,
@@ -240,7 +240,7 @@ def test_cep_http_payload_contract_end_to_end(tmp_path: Path) -> None:
                     "feather_px": 6,
                     "grain_match": True,
                     "final_steps": 8,
-                    "upscaler_preset": "4x-nmkd-siax-200k",
+                    "upscaler_preset": "4x-lsdir-plus",
                     "hardware_profile": "ultra_low",
                 },
             )
