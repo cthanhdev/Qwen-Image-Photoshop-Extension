@@ -767,12 +767,32 @@ def test_zone3_contiguous_tiled_refine_runs_pass2_and_stitches(tmp_path: Path) -
 
         runner.generation_calls.clear()
         runner.upscale_calls.clear()
-        # Omit tiled_refine to verify it auto-activates by default when Zone 3 conditions are met.
+        # Omit tiled_refine to verify Pass 2 tiled refine is OFF by default (fast ONNX + detail restore).
+        r_default = client.post(
+            "/jobs/final",
+            json={
+                "session_id": draft["session_id"],
+                "seed": draft["candidates"][0]["seed"],
+                "edge_blend": False,
+                "mask_expand_px": 0,
+            },
+        )
+        assert r_default.status_code == 200
+        default_final = r_default.json()
+        assert default_final["upscaled"] is True
+        assert default_final["tiled_refined"] is False
+        assert len(runner.generation_calls) == 1
+        assert len(runner.upscale_calls) == 1
+
+        # Explicit opt-in tiled_refine=True runs Pass 2 tile calls and stitches cleanly.
+        runner.generation_calls.clear()
+        runner.upscale_calls.clear()
         r_final = client.post(
             "/jobs/final",
             json={
                 "session_id": draft["session_id"],
                 "seed": draft["candidates"][0]["seed"],
+                "tiled_refine": True,
                 "tiled_refine_strength": 0.35,
                 "edge_blend": False,
                 "mask_expand_px": 0,
@@ -789,25 +809,6 @@ def test_zone3_contiguous_tiled_refine_runs_pass2_and_stitches(tmp_path: Path) -
         assert len(runner.generation_calls) >= 5
         tile_calls = runner.generation_calls[1:]
         assert all(req.strength == 0.35 and req.mask_image is None for req in tile_calls)
-
-        # Explicit opt-out skips Pass 2 tiled refine cleanly.
-        runner.generation_calls.clear()
-        runner.upscale_calls.clear()
-        r_opt_out = client.post(
-            "/jobs/final",
-            json={
-                "session_id": draft["session_id"],
-                "seed": draft["candidates"][0]["seed"],
-                "tiled_refine": False,
-                "edge_blend": False,
-                "mask_expand_px": 0,
-            },
-        )
-        assert r_opt_out.status_code == 200
-        opt_out = r_opt_out.json()
-        assert opt_out["upscaled"] is True
-        assert opt_out["tiled_refined"] is False
-        assert len(runner.generation_calls) == 1
 
 
 def test_final_auto_recovers_from_cuda_oom_to_safe_tier(tmp_path: Path) -> None:

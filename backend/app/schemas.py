@@ -281,7 +281,7 @@ class FinalRequest(BaseModel):
     preserve_rgba_override: bool | None = None
     native_prompt_boost: bool | None = None
     mask_context_mode: MaskContextMode | None = None
-    tiled_refine: bool = True
+    tiled_refine: bool = False
     tiled_refine_strength: float = Field(default=0.22, ge=0.1, le=0.65)
     global_edit_strength: float = Field(default=0.70, ge=0.15, le=1.0)
     inpaint_strength: float = Field(default=1.0, ge=0.1, le=1.0)

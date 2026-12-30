@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -37,6 +38,8 @@ class UpscalerPreset(BaseModel):
     filename: str
     scale: int
     tile_size: int = 128
+    overlap: int = 16
+    backend: Literal["sd_cli", "onnx"] = "sd_cli"
     recommended_for: str = ""
 
 

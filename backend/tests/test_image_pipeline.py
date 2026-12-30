@@ -1064,3 +1064,101 @@ def test_expand_image_intent_routing_and_prompt_wrap() -> None:
         assert "transparent" not in wrapped.lower()
         assert "alpha" not in wrapped.lower()
         assert "negative prompt" not in wrapped.lower()
+
+
+def test_frequency_separation_and_halo_free_micro_acutance(tmp_path: Path) -> None:
+    """Verify high-freq detail restore recovers weave, gates changed regions, and avoids halos."""
+    from backend.app.image_pipeline import (
+        enhance_upscaled_micro_acutance,
+        transfer_highfreq_micro_detail,
+    )
+
+    h, w = 256, 256
+    yy, xx = np.mgrid[0:h, 0:w]
+    # Synthetic fine weave texture on uniform base.
+    weave = (np.sin(xx * 1.4) * np.cos(yy * 1.4) * 14.0).astype(np.float32)
+    orig = np.zeros((h, w, 4), dtype=np.uint8)
+    orig[:, :, :3] = np.clip(np.round(140.0 + weave[:, :, None]), 0, 255).astype(np.uint8)
+    orig[:, :, 3] = 255
+
+    # Smooth generated image matching base tone on left, drastically recolored on right.
+    gen = np.full((h, w, 4), [140, 140, 140, 255], dtype=np.uint8)
+    gen[:, 160:, :3] = [20, 40, 200]
+    mask = np.zeros((h, w), dtype=np.uint8)
+    mask[32:224, 32:224] = 255
+
+    restored = transfer_highfreq_micro_detail(
+        orig, gen, mask_alpha=mask, sigma=1.8, strength=0.65, change_gate_delta_e=22.0
+    )
+    # Matching region inside mask recovers measurable texture variance.
+    assert float(np.std(restored[64:192, 48:120, 0])) > 1.5
+    # Drastically changed region stays gated and untouched.
+    assert float(np.std(restored[64:192, 176:216, 0])) < 0.8
+    # Zero bleed outside mask.
+    assert np.array_equal(restored[:24, :, :], gen[:24, :, :])
+
+    # Halo-free micro-acutance boosts subtle texture without overshooting a hard step edge.
+    edge_img = np.full((128, 128, 4), [40, 40, 40, 255], dtype=np.uint8)
+    edge_img[:, 64:, :3] = [220, 220, 220]
+    edge_img[:, :, 3] = 200
+    sharpened = enhance_upscaled_micro_acutance(edge_img, amount=0.28, sigma=1.1)
+    assert np.all(sharpened[:, :, 3] == 200)
+    # Hard step edge must remain within original bounds (no ringing halo overshoot).
+    assert int(sharpened[:, :, 0].min()) >= 39
+    assert int(sharpened[:, :, 0].max()) <= 221
+
+    # Subtle fabric wave gets measurably crisper.
+    soft_wave = np.zeros((128, 128, 4), dtype=np.uint8)
+    yy2, xx2 = np.mgrid[0:128, 0:128]
+    soft_wave[:, :, :3] = np.clip(
+        np.round(128.0 + (np.sin(xx2 * 1.1) * 5.0)[:, :, None]), 0, 255
+    ).astype(np.uint8)
+    soft_wave[:, :, 3] = 255
+    crisp_wave = enhance_upscaled_micro_acutance(soft_wave, amount=0.45, sigma=1.1)
+    assert float(np.std(crisp_wave[:, :, 0])) > float(np.std(soft_wave[:, :, 0]))
+
+
+def test_onnx_upscale_tiled_cosine_stitching_and_fp16(tmp_path: Path) -> None:
+    """Verify run_onnx_upscale handles FP16 tensors, 4x tiling, and seamless border weights."""
+    from backend.app.onnx_upscaler import run_onnx_upscale, select_onnx_providers
+
+    assert select_onnx_providers(["CPUExecutionProvider", "DmlExecutionProvider"]) == [
+        "DmlExecutionProvider",
+        "CPUExecutionProvider",
+    ]
+
+    class _FakeInput:
+        name = "input"
+        type = "tensor(float16)"
+
+    class _FakeSession:
+        def get_inputs(self) -> list[_FakeInput]:
+            return [_FakeInput()]
+
+        def run(self, _outputs: object, feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+            inp = feed["input"]
+            assert inp.dtype == np.float16
+            # Nearest-neighbor 4x upscale mimicking a real SR session.
+            up = np.repeat(np.repeat(inp, 4, axis=2), 4, axis=3)
+            return [up]
+
+    src_arr = np.full((300, 320, 3), [120, 150, 180], dtype=np.uint8)
+    src_path = tmp_path / "in.png"
+    out_path = tmp_path / "out.png"
+    mdl_path = tmp_path / "fake.onnx"
+    Image.fromarray(src_arr, mode="RGB").save(src_path)
+    mdl_path.write_bytes(b"onnx")
+
+    result = run_onnx_upscale(
+        input_path=src_path,
+        output_path=out_path,
+        model_path=mdl_path,
+        scale=4,
+        tile_size=128,
+        overlap=16,
+        session_factory=lambda _p: _FakeSession(),
+    )
+    assert result == out_path
+    out_arr = np.array(Image.open(out_path).convert("RGB"))
+    assert out_arr.shape == (1200, 1280, 3)
+    assert np.all(np.abs(out_arr.astype(np.int16) - src_arr[0, 0].astype(np.int16)) <= 1)
