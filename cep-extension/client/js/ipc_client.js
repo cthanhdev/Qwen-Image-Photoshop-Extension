@@ -364,6 +364,66 @@
         }, pollMs);
     };
 
+    IPCClient.prototype._pollJobUntilDone = function (jobId, opts, callback) {
+        var self = this;
+        var timeoutMs = opts.timeoutMs || this.config.generationTimeoutMs || 1800000;
+        var startedAt = (new Date()).getTime();
+        var onProgress = (typeof opts.onProgress === "function") ? opts.onProgress : null;
+        var consecutiveErrors = 0;
+        var finished = false;
+        var timer = null;
+
+        function stop(err, data) {
+            if (finished) {
+                return;
+            }
+            finished = true;
+            if (timer) {
+                clearInterval(timer);
+                timer = null;
+            }
+            callback(err, data);
+        }
+
+        function tick() {
+            if (finished) {
+                return;
+            }
+            if (self.activeCancelled && opts.cancellable) {
+                stop(new Error("Request cancelled"), null);
+                return;
+            }
+            if (((new Date()).getTime() - startedAt) > timeoutMs) {
+                stop(new Error("Job status polling timed out"), null);
+                return;
+            }
+            self.getJobStatus(jobId, function (err, job) {
+                if (finished) {
+                    return;
+                }
+                if (err || !job) {
+                    consecutiveErrors += 1;
+                    if (consecutiveErrors >= 10) {
+                        stop(new Error("Backend disconnected while job was running"), null);
+                    }
+                    return;
+                }
+                consecutiveErrors = 0;
+                if (onProgress) {
+                    onProgress(job);
+                }
+                if (job.status === "completed" && job.result) {
+                    stop(null, job.result);
+                } else if (job.status === "failed" || job.status === "cancelled") {
+                    stop(new Error(job.error || job.message || ("Job " + String(job.status))), job);
+                }
+            });
+        }
+
+        tick();
+        timer = setInterval(tick, 2000);
+    };
+
     IPCClient.prototype.request = function (method, endpoint, payload, options, callback) {
         var self = this;
         var opts = options || {};
@@ -375,10 +435,15 @@
         }
 
         var httpTimeout = opts.httpTimeoutMs || this.config.httpTimeoutMs || 300000;
+        var reqStartedAt = (new Date()).getTime();
 
         this.httpRequest(method, endpoint, payload, httpTimeout, function (err, data, isNetworkError) {
             if (!err) {
                 callback(null, data);
+                return;
+            }
+            if (isNetworkError && opts.cancellable && opts.jobId && ((new Date()).getTime() - reqStartedAt) >= 5000) {
+                self._pollJobUntilDone(opts.jobId, opts, callback);
                 return;
             }
             if (isNetworkError && self.canUseFileIpc() && opts.allowFallback !== false) {
