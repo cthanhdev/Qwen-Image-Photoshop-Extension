@@ -40,3 +40,17 @@ cep-extension/cep-config.json
 models/
 bin/
 runtime/
+
+# AI Agent & Personal Tooling Files
+.agents/
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+.claude/
+.cursor/
+.cursorrules
+.windsurf/
+.windsurfrules
+.gemini/
+.codex/
+.aider*
